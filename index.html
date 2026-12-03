@@ -1,94 +1,7 @@
 <!DOCTYPE html>
 <!--
-=====================================================================
   PING BET - App de pronósticos deportivos con moneda virtual
   Un solo archivo: HTML + CSS + JS. PWA instalable. Firebase.
-
-  ============ GUÍA RÁPIDA DE INSTALACIÓN ============
-  1) Crea un proyecto gratis en https://console.firebase.google.com
-  2) Crea una app Web (</>) y copia el objeto firebaseConfig.
-  3) Pega ese objeto más abajo en CONFIG.firebase.
-  4) En Authentication > Sign-in method, habilita "Email/contraseña".
-  5) En Firestore Database, crea la base de datos (modo producción).
-  6) Edita CONFIG.ADMIN_EMAIL con el email con el que vas a
-     registrarte como administrador (ÚNICO admin).
-  7) Publica el archivo (por ej. Firebase Hosting) y entra primero
-     vos: tu cuenta queda como administrador.
-  8) Ve a Firestore > Reglas y pega las reglas del bloque de abajo.
-  9) Para PWA completa, sube también un archivo sw.js con el contenido
-     del comentario "SERVICE WORKER" al final de este archivo.
-
-  ============ REGLAS DE SEGURIDAD DE FIRESTORE ============
-  (Firestore Database > Reglas. Reemplazá TU_EMAIL por tu email real.
-   Tiene que ser EXACTAMENTE el mismo email que CONFIG.ADMIN_EMAIL)
-
-rules_version = '2';
-service cloud.firestore {
-  function isAdmin() {
-    return request.auth != null && request.auth.token.email == 'benjaminlautaron@gmail.com';
-  }
-  match /databases/{database}/documents {
-    match /invites/{code} {
-      allow read: if request.auth != null;
-      allow create, delete: if isAdmin();
-      allow update: if isAdmin()
-        || (request.auth != null
-            && resource.data.usedBy == null
-            && request.resource.data.usedBy == request.auth.uid
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy','usedAt']));
-    }
-    match /users/{uid} {
-      allow read: if request.auth != null;
-      allow create: if request.auth.uid == uid
-        && request.resource.data.isAdmin == (request.auth.token.email == 'benjaminlautaron@gmail.com')
-        && request.resource.data.coins == 1000;
-      // Un participante solo puede editar su perfil y BAJAR sus monedas (apuestas/canjes)
-      allow update: if isAdmin()
-        || (request.auth.uid == uid
-            && request.resource.data.diff(resource.data).affectedKeys()
-                 .hasOnly(['publicName','photoURL','coins'])
-            && request.resource.data.coins <= resource.data.coins);
-      allow delete: if isAdmin();
-    }
-    match /eras/{id}     { allow read: if request.auth != null; allow write: if isAdmin(); }
-    match /comps/{id}    { allow read: if request.auth != null; allow write: if isAdmin(); }
-    match /matches/{id}  { allow read: if request.auth != null; allow write: if isAdmin(); }
-    match /countries/{id}{ allow read: if request.auth != null; allow write: if isAdmin(); }
-    match /achievements/{id} { allow read: if request.auth != null; allow write: if isAdmin(); }
-    match /oddsHistory/{id}  { allow read: if request.auth != null; allow write: if isAdmin(); }
-    match /rewards/{id}  { allow read: if request.auth != null; allow write: if isAdmin(); }
-    match /notices/{id} {
-      allow read: if request.auth != null;
-      allow create: if isAdmin()
-        || (request.auth != null
-            && request.resource.data.kind == 'canje'
-            && request.resource.data.uid == request.auth.uid);
-      allow update, delete: if isAdmin();
-    }
-    match /predictions/{id} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.status == 'pendiente'
-        && request.resource.data.stake is number
-        && request.resource.data.stake > 0
-        && request.resource.data.odds is number
-        && request.resource.data.odds > 1;
-      allow update, delete: if isAdmin();
-    }
-    match /redemptions/{id} {
-      allow read: if request.auth != null;
-      allow create: if request.auth != null
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.status == 'pendiente'
-        && request.resource.data.cost is number
-        && request.resource.data.cost > 0;
-      allow update, delete: if isAdmin();
-    }
-  }
-}
-  ============ FIN DE REGLAS ============
-=====================================================================
 -->
 <html lang="es">
 <head>
@@ -112,10 +25,6 @@ service cloud.firestore {
   l.href = 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify(manifest));
   document.head.appendChild(l);
 })();
-/* Service worker opcional (funciona al servir por HTTPS con sw.js aparte) */
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-  try { navigator.serviceWorker.register('sw.js').catch(function(){}); } catch(e){}
-}
 </script>
 <style>
 :root{
@@ -182,6 +91,9 @@ textarea{resize:vertical;min-height:70px}
 #bottomnav{display:none;position:fixed;bottom:0;left:0;right:0;z-index:40;background:rgba(10,16,12,.95);
   backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
 #bottomnav .navitem{flex-direction:column;gap:3px;font-size:10px;padding:7px 4px;flex:1;align-items:center;text-align:center}
+/* barra inferior deslizable en celular (para que se vea Admin) */
+#bottomnav{overflow-x:auto}
+#bottomnav .navitem{min-width:64px;flex-shrink:0}
 /* ---------- COMPONENTES ---------- */
 .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;box-shadow:var(--shadow)}
 .card h3{font-size:15px;margin-bottom:12px;color:var(--green)}
@@ -311,7 +223,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
 <script>
 /* =====================================================================
-   CONFIGURACIÓN  (editá estos valores)
+   CONFIGURACIÓN
 ===================================================================== */
 const CONFIG = {
   firebase: {
@@ -327,7 +239,7 @@ const CONFIG = {
   APP_NAME: "PING BET"
 };
 
-/* Puntuación oficial de países (no editable desde la app: son las reglas del proyecto) */
+/* Puntuación oficial de países */
 const POINTS = {
   liga: 25, mundial: 50, finalissima: 90, goleador: 10,
   saque: 10, defensa: 10, balonoro: 20, descenso: -30
@@ -354,11 +266,11 @@ function defaultTypeFor(name){
    ESTADO GLOBAL
 ===================================================================== */
 let auth, db;
-let me = null;                       // documento del usuario logueado
+let me = null;
 let DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
            predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[] };
 let activeView = 'home';
-let eraFilter = 'all';               // 'all' o id de era
+let eraFilter = 'all';
 let charts = {};
 let authUnsub = null;
 
@@ -384,10 +296,9 @@ function openModal(html){ $('modalBox').innerHTML = html; $('modalRoot').classLi
 function closeModal(){ $('modalRoot').classList.remove('open'); }
 
 /* =====================================================================
-   RANKING Y CUOTAS (lógica central)
+   RANKING Y CUOTAS
 ===================================================================== */
-// Puntos de un país: suma de logros + ajuste manual del admin
-function countryPoints(countryId, era){ // era = 'all' o id
+function countryPoints(countryId, era){
   let p = 0;
   DB.achievements.forEach(a => {
     if (a.countryId === countryId && (era === 'all' || a.eraId === era)) p += a.points;
@@ -401,9 +312,7 @@ function ranking(era){
     .map(c => ({ ...c, pts: countryPoints(c.id, era) }))
     .sort((a,b) => b.pts - a.pts || a.name.localeCompare(b.name));
 }
-// Rating para cuotas: puntos históricos (mínimo base 100)
 const ratingOf = id => 100 + Math.max(0, countryPoints(id, 'all'));
-// Cuotas de partido (estilo Elo, ficticias)
 function matchOdds(idA, idB){
   const ra = ratingOf(idA), rb = ratingOf(idB);
   const expA = 1 / (1 + Math.pow(10, -(ra - rb) / 400));
@@ -416,7 +325,6 @@ function matchOdds(idA, idB){
     b: Math.round(cl((1/pB) * 0.92) * 100) / 100
   };
 }
-// Cuotas de campeón / premio para todos los países, ordenadas por ranking
 function championOddsMap(){
   const r = ranking('all');
   const max = r.length ? r[0].pts : 0;
@@ -464,14 +372,12 @@ async function doRegister(e){
   let cred = null;
   try {
     cred = await auth.createUserWithEmailAndPassword(email, pass);
-    // validar invitación ya autenticados (las reglas lo exigen)
     const inv = await db.collection('invites').doc(code).get();
     if (!inv.exists || inv.data().usedBy){
       await cred.user.delete();
       window.registering = false;
       return toast('Código de invitación inválido o ya usado', true);
     }
-    // usuario único
     const q = await db.collection('users').where('username','==',username).get();
     if (!q.empty){
       await cred.user.delete();
@@ -516,7 +422,7 @@ function fileToDataUrl(file, size, q){
     r.readAsDataURL(file);
   });
 }
-async function logout(){ if (authUnsub) authUnsub(); authUnsub = null; await auth.signOut(); }
+async function logout(){ if (authUnsub) authUnsub.forEach(u => u()); authUnsub = null; await auth.signOut(); }
 
 /* =====================================================================
    ARRANQUE Y SINCRONIZACIÓN EN TIEMPO REAL
@@ -530,7 +436,6 @@ function init(){
   if (urlCode){ $('rgInvite').value = urlCode.toUpperCase(); authTab('reg'); }
 
   auth.onAuthStateChanged(async user => {
-    // limpiar listeners anteriores
     if (authUnsub){ authUnsub.forEach(u => u()); }
     authUnsub = null;
     Object.values(charts).forEach(c => c.destroy()); charts = {};
@@ -541,10 +446,8 @@ function init(){
       $('authScreen').classList.remove('hidden');
       return;
     }
-    // esperar doc de usuario (se crea en el registro)
     let snap = await db.collection('users').doc(user.uid).get();
     if (!snap.exists && !window.registering){
-      // cuenta auth sin documento (p. ej. registro directo): crearla como participante
       await db.collection('users').doc(user.uid).set({
         username: 'user' + Math.floor(Math.random()*9999),
         publicName: user.email.split('@')[0],
@@ -572,7 +475,6 @@ function startListeners(myUid){
   on('countries','countries'); on('achievements','achievements'); on('predictions','predictions');
   on('oddsHistory','oddsHistory'); on('rewards','rewards'); on('redemptions','redemptions');
   on('notices','notices'); on('invites','invites');
-  // doc propio en vivo (monedas, stats)
   authUnsub.push(db.collection('users').doc(myUid).onSnapshot(s => {
     me = s.exists ? { id: s.id, ...s.data() } : null;
     renderChrome();
@@ -596,15 +498,14 @@ function renderChrome(){
   const nav = NAV.filter(n => !n.admin || isAdmin());
   $('sideNav').innerHTML = nav.map(n =>
     `<button class="navitem ${activeView===n.id?'on':''}" onclick="setView('${n.id}')"><span class="ic">${n.ic}</span>${n.label}</button>`).join('');
-  // en móvil mostramos máx 6 + admin
-  $('bottomnav').innerHTML = nav.slice(0,6).map(n =>
+  // en móvil mostramos todos los botones (la barra se desliza)
+  $('bottomnav').innerHTML = nav.map(n =>
     `<button class="navitem ${activeView===n.id?'on':''}" onclick="setView('${n.id}')"><span class="ic" style="font-size:18px">${n.ic}</span>${n.label}</button>`).join('');
   $('userChip').innerHTML =
     (me.photoURL ? `<img src="${me.photoURL}" alt="">`
                  : `<div class="avatar def" style="width:34px;height:34px">${esc((me.publicName||'?')[0].toUpperCase())}</div>`) +
     `<div><div class="nm">${esc(me.publicName)}</div><div class="rl">${isAdmin()?'Administrador':'Participante'}</div></div>`;
   $('coinsChip').textContent = '🪙 ' + (me.coins||0).toLocaleString('es-AR');
-  // selector de era
   const opts = ['<option value="all">🌍 Histórico (todas las eras)</option>']
     .concat(DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0)).map(e =>
       `<option value="${e.id}" ${eraFilter===e.id?'selected':''}>${esc(e.name)}</option>`));
@@ -655,7 +556,7 @@ function pickLabelOf(p){
 }
 
 /* =====================================================================
-   VISTA: INICIO (tablón de avisos + resumen)
+   VISTA: INICIO
 ===================================================================== */
 function viewHome(){
   const notices = DB.notices.slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,15);
@@ -763,7 +664,7 @@ function predictChampions(){
         <span class="spacer"></span>${c.status==='cerrado' ? (champ?`<span class="badge b-gana">Campeón: ${champ}</span>`:'<span class="badge b-info">Cerrada</span>') : '<span class="badge b-pend">En curso</span>'}</div>
       <div class="muted" style="margin:6px 0 12px">Cuotas por ranking histórico. Elegí el país campeón.</div>
       ${c.status==='cerrado' && !champ ? '' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
-        ${ranking('all').map(rk=>`<button class="odds-btn ${c.status==='cerrado'?'':''}" ${c.status==='cerrado'?'disabled':''} onclick="betChampion('${c.id}','${rk.id}')">
+        ${ranking('all').map(rk=>`<button class="odds-btn" ${c.status==='cerrado'?'disabled':''} onclick="betChampion('${c.id}','${rk.id}')">
           <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div></button>`).join('')}
       </div>`}
       ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(p.pickLabel||cName(p.pick))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
@@ -866,7 +767,6 @@ function viewRanking(){
           : '<tr><td colspan="11" class="muted">Todavía no hay países creados.</td></tr>'}
       </table></div>
     </div>`;
-  // mini gráfico de barras
   if (rk.length){
     $('view').innerHTML += `<div class="sec-title">📈 Puntos por país</div>
       <div class="chart-box"><canvas id="chRank" height="110"></canvas></div>`;
@@ -879,16 +779,13 @@ function viewRanking(){
    VISTA: ESTADÍSTICAS
 ===================================================================== */
 function viewStats(){
-  // evolución de puntos: logros ordenados por fecha, acumulado por país seleccionado
   const rk = ranking(eraFilter);
   const achs = DB.achievements.filter(a => eraFilter==='all'||a.eraId===eraFilter).sort((a,b)=>a.createdAt-b.createdAt);
   const titles = {};
   DB.achievements.forEach(a => { if (['liga','mundial','finalissima'].includes(a.type) && (eraFilter==='all'||a.eraId===eraFilter)) titles[a.countryId]=(titles[a.countryId]||0)+1; });
   const topTitles = Object.entries(titles).sort((a,b)=>b[1]-a[1]).slice(0,8);
-  // % aciertos propio
   const mine = myPreds();
   const g = mine.filter(p=>p.status==='ganada').length, pr = mine.filter(p=>p.status==='perdida').length, pe = mine.filter(p=>p.status==='pendiente').length;
-  // ranking de participantes
   const users = DB.users.slice().map(u=>{
     const ps = DB.predictions.filter(p=>p.uid===u.id);
     const res = ps.filter(p=>p.status==='ganada'||p.status==='perdida');
@@ -944,6 +841,7 @@ function oddsMarketOptions(){
 }
 function drawEvolution(){
   const cid = $('evCountry') && $('evCountry').value; if (!cid) return;
+  if (charts.evo) charts.evo.destroy();
   const achs = DB.achievements.filter(a=>a.countryId===cid && (eraFilter==='all'||a.eraId===eraFilter)).sort((a,b)=>a.createdAt-b.createdAt);
   let acc = 0; const pts = achs.map(a=>(acc+=a.points,a.pts=acc,a));
   charts.evo = new Chart($('chEvo'), { type:'line',
@@ -953,6 +851,7 @@ function drawEvolution(){
 }
 function drawOddsEvo(){
   const mid = $('oddsMarket') && $('oddsMarket').value; if (!mid) return;
+  if (charts.odds) charts.odds.destroy();
   const hist = DB.oddsHistory.filter(h=>h.targetId===mid).sort((a,b)=>a.at-b.at);
   const labels = hist.map(h=>fmtDateTime(h.at));
   const mk = (key,lbl,color) => ({ label:lbl, data:hist.map(h=>h.odds?h.odds[key]:null), borderColor:color, backgroundColor:color+'22', tension:.3, spanGaps:true });
@@ -1064,7 +963,7 @@ async function saveProfile(){
 }
 
 /* =====================================================================
-   VISTA: PANEL DE ADMINISTRACIÓN (solo para la cuenta admin)
+   VISTA: PANEL DE ADMINISTRACIÓN
 ===================================================================== */
 const ADMIN_TABS = [
   ['eras','Eras'],['comps','Competiciones'],['matches','Partidos'],['countries','Países'],
@@ -1164,7 +1063,7 @@ function adminComps(){
     <label class="f">ERA</label><select id="cEra">${eraOpts()}</select>
     <label class="f">NOMBRE</label><input id="cName" placeholder="Ej: Liga 5, Mundial 3, Copa...">
     <label class="f">TIPO</label>
-    <select id="cType"><option value="liga">Liga (+25 al campeón)</option><option value="mundial">Mundial (+50)</option>
+    <select id="cType" onchange="$('cKindWrap').classList.toggle('hidden', this.value!=='premio')"><option value="liga">Liga (+25 al campeón)</option><option value="mundial">Mundial (+50)</option>
       <option value="finalissima">Finalissima (+90)</option><option value="premio">Premio individual</option></select>
     <div id="cKindWrap" class="hidden">
       <label class="f">QUÉ PREMIO ES</label>
@@ -1313,7 +1212,6 @@ function finishMatch(id){
     <button class="btn" onclick="doFinishMatch('${id}')">Finalizar partido</button></div>`);
 }
 async function doFinishMatch(id){
-  const m = byId(DB.matches, id);
   const sA = Math.max(0, Math.floor(+$('fsA').value||0)), sB = Math.max(0, Math.floor(+$('fsB').value||0));
   const result = sA > sB ? 'A' : sA < sB ? 'B' : 'D';
   try {
@@ -1453,9 +1351,9 @@ async function createReward(){
 async function toggleReward(id, active){ await db.collection('rewards').doc(id).update({ active }); }
 async function deleteReward(id){ if (!confirm('¿Eliminar esta recompensa?')) return; await db.collection('rewards').doc(id).delete(); }
 /* ---------- CANJES ---------- */
+const byU = u => (byId(DB.users,u)||{}).publicName || 'Usuario';
 function adminReds(){
   const reds = DB.redemptions.slice().sort((a,b)=>b.createdAt-a.createdAt);
-  // byU global
   return `
   <div class="sec-title" style="margin-top:0">📥 Solicitudes de canje</div>
   ${reds.map(r=>`<div class="card" style="margin-bottom:8px">
@@ -1475,7 +1373,6 @@ async function approveRed(id){
   await db.collection('redemptions').doc(id).update({ status:'entregada', updatedAt: Date.now() });
   toast('Canje marcado como entregado');
 }
-const byU = u => (byId(DB.users,u)||{}).publicName || 'Usuario';
 async function rejectRed(id){
   const r = byId(DB.redemptions, id);
   if (!confirm(`¿Rechazar el canje de ${r.rewardName} y devolver ${r.cost} monedas a ${byU(r.uid)}?`)) return;
@@ -1544,7 +1441,6 @@ function genCode(){ const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s=''; for(le
 function adminInvites(){
   const inv = DB.invites.slice().sort((a,b)=>b.createdAt-a.createdAt);
   const base = location.origin + location.pathname;
-  // byU global
   return `
   <div class="card" style="max-width:560px">
     <h3>🔗 Nueva invitación</h3>
@@ -1556,7 +1452,7 @@ function adminInvites(){
     <div class="row">
       <b style="letter-spacing:2px;color:var(--green)">${esc(i.id)}</b>
       ${i.usedBy?`<span class="badge b-pier">Usada por ${esc(byU(i.usedBy))}</span>`:'<span class="badge b-gana">Disponible</span>'}
-      <span class="muted">${fmtDateTime(i.createdAt)}</span>
+      <span class="muted">${i.createdAt?fmtDateTime(i.createdAt):''}</span>
       <span class="spacer"></span>
       ${!i.usedBy?`<button class="btn sm ghost" onclick="copyInvite('${esc(i.id)}')">Copiar enlace</button>`:''}
       ${!i.usedBy?`<button class="btn sm danger" onclick="delInvite('${esc(i.id)}')">Eliminar</button>`:''}
@@ -1581,28 +1477,5 @@ async function delInvite(code){ if (!confirm('¿Eliminar esta invitación?')) re
 ===================================================================== */
 window.addEventListener('DOMContentLoaded', init);
 </script>
-
-<!--
-  ============ SERVICE WORKER (guardalo como sw.js junto a este archivo) ============
-const CACHE = 'pingbet-v1';
-const ASSETS = ['./', './index.html'];
-self.addEventListener('install', e => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
-});
-self.addEventListener('activate', e => e.waitUntil(clients.claim()));
-self.addEventListener('fetch', e => {
-  const url = new URL(e.request.url);
-  if (url.origin.includes('googleapis.com') || url.origin.includes('gstatic.com')) return; // Firebase siempre online
-  e.respondWith(
-    caches.match(e.request).then(hit => hit ||
-      fetch(e.request).then(res => {
-        const copy = res.clone();
-        caches.open(CACHE).then(c => c.put(e.request, copy));
-        return res;
-      }).catch(() => caches.match('./index.html')))
-  );
-});
-  ============ FIN SERVICE WORKER ============
--->
 </body>
 </html>
