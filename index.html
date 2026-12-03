@@ -207,7 +207,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
   <div id="main">
     <div id="topbar">
       <h2 id="viewTitle">Inicio</h2>
-      <select id="eraSelect" style="width:auto;min-width:150px" onchange="setEraFilter(this.value)"></select>
+      <select id="eraSelect" class="hidden" style="width:auto;min-width:150px" onchange="setEraFilter(this.value)"></select>
       <div class="coins" id="coinsChip">🪙 0</div>
     </div>
     <section id="view"></section>
@@ -326,12 +326,14 @@ function matchOdds(idA, idB){
     b: Math.round(cl((1/pB) * 0.92) * 100) / 100
   };
 }
-function championOddsMap(){
+function championOddsMap(type){
+  // cuanto más difícil el título, más se estiran las cuotas de los países de abajo del ranking
+  const spread = ({ liga:1, premio:1, mundial:1.4, finalissima:1.9 })[type] || 1;
   const r = ranking('all');
   const max = r.length ? r[0].pts : 0;
   const map = {};
   r.forEach((c, i) => {
-    const o = Math.min(40, Math.max(1.4, 1.6 + i * 0.7 + Math.max(0, max - c.pts) / 60));
+    const o = Math.min(50, Math.max(1.4, 1.6 + (i * 0.7 + Math.max(0, max - c.pts) / 60) * spread));
     map[c.id] = Math.round(o * 100) / 100;
   });
   return map;
@@ -581,8 +583,8 @@ function viewHome(){
   const notices = DB.notices.slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,15);
   const preds = myPreds().sort((a,b)=>b.createdAt-a.createdAt).slice(0,5);
   const rk = ranking(eraFilter).slice(0,5);
-  const openMatches = DB.matches.filter(m => m.status !== 'finalizado' && (eraFilter==='all'||m.eraId===eraFilter)).length;
-  const activeComps = DB.comps.filter(c => c.status !== 'cerrado' && (eraFilter==='all'||c.eraId===eraFilter));
+  const openMatches = DB.matches.filter(m => m.status !== 'finalizado' && !eraClosed(m.eraId) && (eraFilter==='all'||m.eraId===eraFilter)).length;
+  const activeComps = DB.comps.filter(c => c.status !== 'cerrado' && !eraClosed(c.eraId) && (eraFilter==='all'||c.eraId===eraFilter));
   const resolved = myPreds().filter(p=>p.status==='ganada'||p.status==='perdida').length;
   const aciertos = myPreds().filter(p=>p.status==='ganada').length;
   $('view').innerHTML = `
@@ -634,7 +636,9 @@ function compsFiltered(types){
   return DB.comps.filter(c => types.includes(c.type) && (eraFilter==='all'||c.eraId===eraFilter));
 }
 function predictMatches(){
-  const ms = matchesFiltered().sort((a,b)=>(a.date||0)-(b.date||0));
+  // abiertos primero, y entre ellos los de la era más reciente / cargados último
+  const isOpen = m => m.status !== 'finalizado' && !eraClosed(m.eraId);
+  const ms = matchesFiltered().sort((a,b)=>(isOpen(b)?1:0)-(isOpen(a)?1:0) || eraOrder(b.eraId)-eraOrder(a.eraId) || (b.createdAt||0)-(a.createdAt||0));
   if (!DB.countries.length) return '<div class="card muted">El administrador todavía no cargó países.</div>';
   if (!ms.length) return '<div class="card muted">No hay partidos cargados' + (eraFilter==='all'?'':' en esta era') + ' todavía.</div>';
   const myByMatch = {};
@@ -676,10 +680,14 @@ function predictChampions(){
   const oddsMap = championOddsMap();
   const myByComp = {};
   myPreds().filter(p=>p.targetType==='champion').forEach(p => { (myByComp[p.targetId]=myByComp[p.targetId]||[]).push(p); });
-  return cs.sort((a,b)=>eraOrder(a.eraId)-eraOrder(b.eraId) || (a.order||0)-(b.order||0)).map(c => {
+  return cs.sort((a,b)=>{
+    const o = x => x.status !== 'cerrado' && !eraClosed(x.eraId);
+    return (o(b)?1:0)-(o(a)?1:0) || eraOrder(b.eraId)-eraOrder(a.eraId) || (b.order||0)-(a.order||0);
+  }).map(c => {
     const mine = myByComp[c.id] || [];
     const champ = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
     const closedC = c.status === 'cerrado' || eraClosed(c.eraId);
+    const oddsMap = championOddsMap(c.type);
     return `<div class="card" style="margin-bottom:14px">
       <div class="row"><h3 style="margin:0">👑 ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
         <span class="spacer"></span>${closedC ? (champ?`<span class="badge b-gana">Campeón: ${champ}</span>`:'<span class="badge b-info">Cerrada</span>') : '<span class="badge b-pend">En curso</span>'}</div>
@@ -694,7 +702,7 @@ function predictChampions(){
 }
 function betChampion(compId, countryId){
   const c = byId(DB.comps, compId);
-  const odds = championOddsMap()[countryId];
+  const odds = championOddsMap(c.type)[countryId];
   betModal({ targetType:'champion', targetId:compId, pick:countryId, pickLabel:cName(countryId), odds,
     title:`Campeón de ${c.name} (${eraName(c.eraId)})` });
 }
@@ -704,10 +712,14 @@ function predictAwards(){
   const oddsMap = championOddsMap();
   const myByComp = {};
   myPreds().filter(p=>p.targetType==='award').forEach(p => { (myByComp[p.targetId]=myByComp[p.targetId]||[]).push(p); });
-  return cs.map(c => {
+  return cs.slice().sort((a,b)=>{
+    const o = x => x.status !== 'cerrado' && !eraClosed(x.eraId);
+    return (o(b)?1:0)-(o(a)?1:0) || eraOrder(b.eraId)-eraOrder(a.eraId) || (b.order||0)-(a.order||0);
+  }).map(c => {
     const mine = myByComp[c.id] || [];
     const win = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
     const closedA = c.status === 'cerrado' || eraClosed(c.eraId);
+    const oddsMap = championOddsMap(c.type);
     return `<div class="card" style="margin-bottom:14px">
       <div class="row"><h3 style="margin:0">🎖️ ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
         <span class="spacer"></span>${closedA ? (win?`<span class="badge b-gana">Ganador: ${win}</span>`:'<span class="badge b-info">Cerrado</span>') : '<span class="badge b-pend">En curso</span>'}</div>
@@ -723,7 +735,7 @@ function predictAwards(){
 function betAward(compId, countryId){
   const c = byId(DB.comps, compId);
   betModal({ targetType:'award', targetId:compId, pick:countryId, pickLabel:cName(countryId),
-    odds: championOddsMap()[countryId], title:`${c.name} (${eraName(c.eraId)})` });
+    odds: championOddsMap(c.type)[countryId], title:`${c.name} (${eraName(c.eraId)})` });
 }
 function betModal(bet){
   openModal(`<h3>Confirmar pronóstico</h3>
@@ -771,6 +783,11 @@ async function placeBet(bet){
    VISTA: RANKING
 ===================================================================== */
 function viewRanking(){
+  // el ranking tiene su propio selector de era; el resto de la app siempre es histórico
+  const _saved = eraFilter; eraFilter = viewRanking.era || 'all';
+  try { viewRankingInner(); } finally { eraFilter = _saved; }
+}
+function viewRankingInner(){
   const rk = ranking(eraFilter);
   const trof = c => {
     const t = { liga:0, mundial:0, finalissima:0, goleador:0, saque:0, defensa:0, balonoro:0 };
@@ -780,6 +797,9 @@ function viewRanking(){
   $('view').innerHTML = `
     <div class="card">
       <h3>🏆 Ranking de países ${eraFilter==='all'?'(histórico)':esc(eraName(eraFilter))}</h3>
+      <select onchange="viewRanking.era=this.value;renderView()" style="max-width:300px;margin-bottom:12px">
+        <option value="all">🌍 Histórico (todas las eras)</option>${eraOpts(eraFilter)}
+      </select>
       <div class="tbl-wrap"><table>
         <tr><th>#</th><th>País</th><th>Puntos</th><th>Ligas</th><th>Mundiales</th><th>Finalissimas</th><th>B. de Oro</th><th>Goleador</th><th>Saque</th><th>Defensa</th><th>Descensos</th></tr>
         ${rk.length ? rk.map((c,i)=>{ const t=trof(c);
@@ -1227,7 +1247,7 @@ async function doSettleComp(id){
 async function snapCompOdds(id){
   const c = byId(DB.comps, id);
   const rk = ranking('all')[0];
-  const odds = rk ? { fav: championOddsMap()[rk.id] } : null;
+  const odds = rk ? { fav: championOddsMap(c.type)[rk.id] } : null;
   await snapshotOdds(id, 'Cuotas ' + c.name, odds);
   toast('Cuotas guardadas en el historial');
 }
