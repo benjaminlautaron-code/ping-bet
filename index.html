@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <!--
   PING BET - App de pronósticos deportivos con moneda virtual
@@ -236,7 +237,7 @@ const CONFIG = {
     appId: "1:429071119931:web:a3b81b137977457f460e1e"
   },
   ADMIN_EMAIL: "benjaminlautaron@gmail.com", // ÚNICA cuenta con panel de administración
-  INITIAL_COINS: 1000, // monedas iniciales de cada cuenta nueva
+  INITIAL_COINS: 200, // monedas iniciales de cada cuenta nueva
   APP_NAME: "PING BET"
 };
 
@@ -319,21 +320,25 @@ function matchOdds(idA, idB){
   const expA = 1 / (1 + Math.pow(10, -(ra - rb) / 400));
   const pDraw = 0.26;
   const pA = expA * (1 - pDraw), pB = (1 - expA) * (1 - pDraw);
-  const cl = (o) => Math.min(15, Math.max(1.05, o));
+  // margen más alto: el favorito paga poco y el outsider bastante, pero sin romperse
+  const cl = (o) => Math.min(12, Math.max(1.08, o));
   return {
-    a: Math.round(cl((1/pA) * 0.92) * 100) / 100,
-    d: Math.round(cl((1/pDraw) * 0.9) * 100) / 100,
-    b: Math.round(cl((1/pB) * 0.92) * 100) / 100
+    a: Math.round(cl((1/pA) * 0.82) * 100) / 100,
+    d: Math.round(cl((1/pDraw) * 0.82) * 100) / 100,
+    b: Math.round(cl((1/pB) * 0.82) * 100) / 100
   };
 }
 function championOddsMap(type){
-  // cuanto más difícil el título, más se estiran las cuotas de los países de abajo del ranking
+  // Cuotas por posición en el ranking y por tipo de título:
+  // el top 1 apenas paga, el top 2 un poco más, y los de abajo se multiplican fuerte.
+  // Cuanto más difícil el título (mundial, finalissima), más se estira la escala.
   const spread = ({ liga:1, premio:1, mundial:1.4, finalissima:1.9 })[type] || 1;
   const r = ranking('all');
   const max = r.length ? r[0].pts : 0;
   const map = {};
   r.forEach((c, i) => {
-    const o = Math.min(50, Math.max(1.4, 1.6 + (i * 0.7 + Math.max(0, max - c.pts) / 60) * spread));
+    const gap = Math.max(0, max - c.pts);
+    const o = Math.min(50, Math.max(1.15, 1.2 + (Math.pow(i, 1.4) * 0.3 + gap / 150) * spread));
     map[c.id] = Math.round(o * 100) / 100;
   });
   return map;
@@ -484,6 +489,28 @@ function startListeners(myUid){
     me = s.exists ? { id: s.id, ...s.data() } : null;
     refreshSoon();
   }));
+  // snapshot diario de cuotas: lo guarda el primero que abre la app cada día
+  setTimeout(autoOddsSnapshots, 6000);
+  setInterval(autoOddsSnapshots, 30*60*1000);
+}
+/* Guarda un snapshot de cuotas por mercado y por día (id con fecha = no se duplica) */
+async function autoOddsSnapshots(){
+  if (!me || !DB.countries.length) return;
+  const day = new Date().toISOString().slice(0,10);
+  const jobs = [];
+  DB.matches.filter(m=>m.status!=='finalizado').forEach(m=>{
+    jobs.push({ id: m.id+'_'+day, targetId: m.id,
+      label: (m.title ? m.title+' · ' : '') + cName(m.teamA)+' vs '+cName(m.teamB),
+      odds: m.odds || matchOdds(m.teamA, m.teamB) });
+  });
+  const rk = ranking('all')[0];
+  if (rk) DB.comps.filter(c=>c.status!=='cerrado').forEach(c=>{
+    jobs.push({ id: c.id+'_'+day, targetId: c.id, label: c.name,
+      odds: { fav: championOddsMap(c.type)[rk.id] } });
+  });
+  for (const j of jobs){
+    try { await db.collection('oddsHistory').doc(j.id).set({ targetId: j.targetId, label: j.label, odds: j.odds, at: Date.now() }); } catch(e){}
+  }
 }
 /* ---------- chrome (nav, topbar, era select) ---------- */
 const NAV = [
@@ -561,7 +588,7 @@ function predLabel(p){
     const m = byId(DB.matches, p.targetId);
     if (!m) return 'Partido eliminado';
     const r = m.status === 'finalizado' ? ` <span class="muted">(${m.scoreA} - ${m.scoreB})</span>` : '';
-    return `${cFlag(m.teamA)} ${esc(cName(m.teamA))} vs ${esc(cName(m.teamB))} ${cFlag(m.teamB)}${r}`;
+    return `${m.title ? '<b>' + esc(m.title) + '</b>: ' : ''}${cFlag(m.teamA)} ${esc(cName(m.teamA))} vs ${esc(cName(m.teamB))} ${cFlag(m.teamB)}${r}`;
   }
   if (p.targetType === 'champion'){
     const c = byId(DB.comps, p.targetId);
@@ -652,6 +679,7 @@ function predictMatches(){
       <div class="row" style="margin-bottom:8px"><span class="badge b-info">${m.kind==='amistoso'?'Amistoso':'Oficial'}</span>
         <span class="muted" style="font-size:12px">${esc(eraName(m.eraId))}${m.compId?' · '+esc((byId(DB.comps,m.compId)||{}).name||''):''} · ${m.date?fmtDate(m.date):''}</span>
         <span class="spacer"></span>${fin?`<b style="font-size:16px">${m.scoreA} - ${m.scoreB}</b>`:'<span class="badge b-pend">Programado</span>'}</div>
+      ${m.title ? `<div style="font-weight:800;color:var(--green);margin:-2px 0 8px">🏅 ${esc(m.title)}</div>` : ''}
       <div class="teams">
         <div class="team"><span class="fl">${cFlag(m.teamA)}</span>${esc(cName(m.teamA))}</div>
         <div class="vs">VS</div>
@@ -664,6 +692,7 @@ function predictMatches(){
           <button class="odds-btn" onclick="betMatch('${m.id}','B')"><div class="t">GANA ${esc(cName(m.teamB)).toUpperCase()}</div><div class="o">${odds.b}</div></button>
         </div>`}
       ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(pickLabelOf(p))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
+      ${mine.some(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000) ? `<div style="margin-top:8px">${mine.filter(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000).map(p=>`<button class="btn sm danger" onclick="cancelBet('${p.id}')">✖ Cancelar (${coin(p.stake)})</button>`).join(' ')}</div>`:''}
     </div>`;
   }).join('');
 }
@@ -672,7 +701,21 @@ function betMatch(matchId, pick){
   const odds = (m.odds || matchOdds(m.teamA, m.teamB))[pick === 'A' ? 'a' : pick === 'D' ? 'd' : 'b'];
   const label = pick === 'A' ? 'Gana ' + cName(m.teamA) : pick === 'B' ? 'Gana ' + cName(m.teamB) : 'Empate';
   betModal({ targetType:'match', targetId:m.id, pick, pickLabel:label, odds,
-    title:`${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}` });
+    title:`${m.title ? esc(m.title) + ': ' : ''}${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}` });
+}
+/* Cancelar una apuesta pendiente (solo durante las primeras 24 horas) */
+async function cancelBet(id){
+  const p = byId(DB.predictions, id);
+  if (!p || p.uid !== uid() || p.status !== 'pendiente') return toast('Esa apuesta ya no se puede cancelar', true);
+  if (Date.now() - (p.createdAt||0) > 24*3600*1000) return toast('Ya pasaron 24 horas desde la apuesta: no se puede cancelar', true);
+  if (!confirm(`¿Cancelar esta apuesta y recuperar ${p.stake} monedas?`)) return;
+  try {
+    const batch = db.batch();
+    batch.update(db.collection('users').doc(uid()), { coins: (me.coins||0) + p.stake, lastCancel: id });
+    batch.update(db.collection('predictions').doc(id), { status: 'anulada', settledAt: Date.now() });
+    await batch.commit();
+    toast('Apuesta cancelada: te devolvimos las monedas');
+  } catch(err){ toast('No se pudo cancelar: ' + (err.message||err), true); }
 }
 function predictChampions(){
   const cs = compsFiltered(['liga','mundial','finalissima']);
@@ -985,10 +1028,11 @@ function viewProfile(){
     </div>
     <div class="sec-title">🎯 Historial de pronósticos</div>
     <div class="card"><div class="tbl-wrap"><table>
-      <tr><th>Fecha</th><th>Pronóstico</th><th>Elección</th><th>Cuota</th><th>Apuesta</th><th>Estado</th></tr>
+      <tr><th>Fecha</th><th>Pronóstico</th><th>Elección</th><th>Cuota</th><th>Apuesta</th><th>Estado</th><th></th></tr>
       ${preds.length ? preds.map(p=>`<tr><td class="muted">${fmtDate(p.createdAt)}</td><td>${predLabel(p)}</td>
-        <td>${esc(pickLabelOf(p))}</td><td>${p.odds}</td><td>${coin(p.stake)}</td><td>${predStatusBadge(p)}</td></tr>`).join('')
-        : '<tr><td colspan="6" class="muted">Sin pronósticos todavía.</td></tr>'}
+        <td>${esc(pickLabelOf(p))}</td><td>${p.odds}</td><td>${coin(p.stake)}</td><td>${predStatusBadge(p)}</td>
+        <td>${p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000 ? `<button class="btn sm danger" onclick="cancelBet('${p.id}')">✖ Cancelar</button>` : ''}</td></tr>`).join('')
+        : '<tr><td colspan="7" class="muted">Sin pronósticos todavía.</td></tr>'}
     </table></div></div>
     <div class="sec-title">📜 Historial de canjes</div>
     <div class="card">
@@ -1272,6 +1316,7 @@ function adminMatches(){
       <div><label class="f">PAÍS B</label><select id="mB">${countryOpts()}</select></div>
     </div>
     <label class="f">TIPO</label><select id="mKind"><option value="oficial">Partido oficial</option><option value="amistoso">Amistoso</option></select>
+    <label class="f">TÍTULO DEL PARTIDO (opcional, ej: "Final del torneo de amigos")</label><input id="mTitle" maxlength="40" placeholder="Sin título = aparece solo con los países">
     <label class="f">FECHA (opcional)</label><input id="mDate" type="date">
     <br><button class="btn" onclick="createMatch()">Crear partido</button>
   </div>
@@ -1279,6 +1324,7 @@ function adminMatches(){
   ${ms.map(m=>{
     const fin = m.status==='finalizado';
     return `<div class="card" style="margin-bottom:10px">
+      ${m.title?`<div style="font-weight:800;color:var(--green);margin-bottom:6px">🏅 ${esc(m.title)}</div>`:''}
       <div class="row">
         <span class="flag-big" style="font-size:22px">${cFlag(m.teamA)}</span><b>${esc(cName(m.teamA))}</b>
         ${fin?`<b style="color:var(--green)">${m.scoreA} - ${m.scoreB}</b>`:'<span class="muted">vs</span>'}
@@ -1304,7 +1350,8 @@ async function createMatch(){
   try {
     const ref = await db.collection('matches').add({
       eraId, compId: $('mComp').value || '', teamA, teamB,
-      kind: $('mKind').value, date: $('mDate').value ? new Date($('mDate').value+'T12:00:00').getTime() : 0,
+      kind: $('mKind').value, title: ($('mTitle') ? $('mTitle').value.trim() : ''),
+      date: $('mDate').value ? new Date($('mDate').value+'T12:00:00').getTime() : 0,
       status:'programado', scoreA:0, scoreB:0, odds, createdAt: Date.now()
     });
     await snapshotOdds(ref.id, 'Cuotas iniciales', odds);
@@ -1615,3 +1662,4 @@ window.addEventListener('DOMContentLoaded', init);
 </script>
 </body>
 </html>
+
