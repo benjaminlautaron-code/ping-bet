@@ -509,7 +509,7 @@ function renderChrome(){
     `<div><div class="nm">${esc(me.publicName)}</div><div class="rl">${isAdmin()?'Administrador':'Participante'}</div></div>`;
   $('coinsChip').textContent = '🪙 ' + (me.coins||0).toLocaleString('es-AR');
   const opts = ['<option value="all">🌍 Histórico (todas las eras)</option>']
-    .concat(DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0)).map(e =>
+    .concat(sortedEras().map(e =>
       `<option value="${e.id}" ${eraFilter===e.id?'selected':''}>${esc(e.name)}</option>`));
   $('eraSelect').innerHTML = opts.join('');
 }
@@ -543,6 +543,9 @@ function renderView(){
 /* ---------- helpers de era ---------- */
 function myPreds(){ return DB.predictions.filter(p => p.uid === uid()); }
 function eraName(id){ const e = byId(DB.eras,id); return e ? e.name : 'Era eliminada'; }
+/* Eras en el orden que elegiste (▲▼ en Admin → Eras) */
+const sortedEras = () => DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0) || (a.createdAt||0)-(b.createdAt||0));
+const eraOrder = id => { const i = sortedEras().findIndex(e=>e.id===id); return i < 0 ? 9999 : i; };
 function predStatusBadge(p){
   const m = { pendiente:'<span class="badge b-pend">Pendiente</span>',
               ganada:'<span class="badge b-gana">Ganada</span>',
@@ -671,7 +674,7 @@ function predictChampions(){
   const oddsMap = championOddsMap();
   const myByComp = {};
   myPreds().filter(p=>p.targetType==='champion').forEach(p => { (myByComp[p.targetId]=myByComp[p.targetId]||[]).push(p); });
-  return cs.sort((a,b)=>(a.order||0)-(b.order||0)).map(c => {
+  return cs.sort((a,b)=>eraOrder(a.eraId)-eraOrder(b.eraId) || (a.order||0)-(b.order||0)).map(c => {
     const mine = myByComp[c.id] || [];
     const champ = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
     return `<div class="card" style="margin-bottom:14px">
@@ -857,7 +860,7 @@ function oddsMarketOptions(){
 function drawEvolution(){
   const cid = $('evCountry') && $('evCountry').value; if (!cid) return;
   if (charts.evo) charts.evo.destroy();
-  const achs = DB.achievements.filter(a=>a.countryId===cid && (eraFilter==='all'||a.eraId===eraFilter)).sort((a,b)=>a.createdAt-b.createdAt);
+  const achs = DB.achievements.filter(a=>a.countryId===cid && (eraFilter==='all'||a.eraId===eraFilter)).sort((a,b)=>eraOrder(a.eraId)-eraOrder(b.eraId) || a.createdAt-b.createdAt);
   let acc = 0; const pts = achs.map(a=>(acc+=a.points,a.pts=acc,a));
   charts.evo = new Chart($('chEvo'), { type:'line',
     data:{ labels: pts.map(a=>POINT_LABELS[a.type]?POINT_LABELS[a.type].split(' (')[0]+' · '+eraName(a.eraId):a.label||a.type),
@@ -996,18 +999,19 @@ function viewAdmin(){
               users:adminUsers, invites:adminInvites }[viewAdmin.tab];
   $('view').innerHTML = tabsHtml + f();
 }
-const eraOpts = sel => DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0))
+const eraOpts = sel => sortedEras()
   .map(e=>`<option value="${e.id}" ${sel===e.id?'selected':''}>${esc(e.name)}</option>`).join('');
 const countryOpts = sel => ranking('all').map(c=>`<option value="${c.id}" ${sel===c.id?'selected':''}>${c.flag} ${esc(c.name)}</option>`).join('');
 const compOpts = (eraId, types, sel) => DB.comps.filter(c=>(!eraId||c.eraId===eraId)&&(!types||types.includes(c.type)))
   .map(c=>`<option value="${c.id}" ${sel===c.id?'selected':''}>${esc(c.name)} (${esc(eraName(c.eraId))})</option>`).join('');
 /* ---------- ERAS ---------- */
 function adminEras(){
-  const eras = DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0));
+  const eras = sortedEras();
   return `
   <div class="card" style="max-width:560px">
     <h3>➕ Nueva era</h3>
     <label class="f">NOMBRE DE LA ERA</label><input id="eraName" placeholder="Ej: Era 2026">
+    <label class="f">FECHA (opcional, sirve para ordenar)</label><input id="eraDate" type="date">
     <div class="row" style="margin-top:10px">
       <label class="row" style="gap:6px;font-size:13.5px"><input type="checkbox" id="eraClosed" style="width:auto"> Es una era anterior que ya finalizó</label>
     </div>
@@ -1015,14 +1019,20 @@ function adminEras(){
     <button class="btn" onclick="createEra()">Crear era</button>
   </div>
   <div class="sec-title">🗂️ Eras existentes</div>
-  ${eras.map(e=>{
+  <div class="row" style="margin-bottom:12px">
+    <button class="btn sm ghost" onclick="sortErasByDate()">Ordenar por fecha</button>
+    <button class="btn sm" onclick="cleanDuplicates()">🧹 Limpiar duplicados</button>
+  </div>
+  ${eras.map((e,i)=>{
     const comps = DB.comps.filter(c=>c.eraId===e.id).length;
     return `<div class="card" style="margin-bottom:10px">
       <div class="row">
-        <b style="font-size:15px">${esc(e.name)}</b>
+        <b style="font-size:15px">${i+1}. ${esc(e.name)}</b>${e.date?` <span class="muted">${fmtDate(e.date)}</span>`:''}
         ${e.closed?'<span class="badge b-info">Finalizada</span>':'<span class="badge b-gana">Activa</span>'}
         <span class="muted">${comps} competiciones</span>
         <span class="spacer"></span>
+        <button class="btn sm ghost" ${i===0?'disabled':''} onclick="moveEra('${e.id}',-1)">▲</button>
+        <button class="btn sm ghost" ${i===eras.length-1?'disabled':''} onclick="moveEra('${e.id}',1)">▼</button>
         <button class="btn sm ghost" onclick="renameEra('${e.id}','${esc(e.name).replace(/'/g,"\\'")}')">Renombrar</button>
         <button class="btn sm ghost" onclick="toggleEraClosed('${e.id}',${!e.closed})">${e.closed?'Reactivar':'Marcar finalizada'}</button>
         <button class="btn sm danger" onclick="deleteEra('${e.id}','${esc(e.name).replace(/'/g,"\\'")}')">Eliminar</button>
@@ -1032,10 +1042,15 @@ function adminEras(){
 async function createEra(){
   const name = $('eraName').value.trim();
   if (!name) return toast('Poné un nombre', true);
+  if (window._busyEra) return;           // evita crear la era dos veces si tocás dos veces
+  window._busyEra = true;
+  setTimeout(()=>{ window._busyEra = false; }, 2500);
   try {
     const eraRef = db.collection('eras').doc();
     const batch = db.batch();
-    batch.set(eraRef, { name, closed: $('eraClosed').checked, order: DB.eras.length, createdAt: Date.now() });
+    const maxOrder = DB.eras.reduce((m,e)=>Math.max(m, e.order||0), -1);
+    batch.set(eraRef, { name, closed: $('eraClosed').checked, order: maxOrder + 1,
+      date: $('eraDate').value ? new Date($('eraDate').value+'T12:00:00').getTime() : 0, createdAt: Date.now() });
     DEFAULT_ERA_COMPS.forEach((cn, i) => {
       batch.set(db.collection('comps').doc(), { eraId: eraRef.id, name: cn,
         type: defaultTypeFor(cn), kind: defaultTypeFor(cn)==='premio' ? 'balonoro' : '', order: i, status:'activo', champion:'' });
@@ -1055,8 +1070,52 @@ async function doRename(col, id){
   toast('Nombre actualizado'); closeModal();
 }
 async function toggleEraClosed(id, closed){ await db.collection('eras').doc(id).update({ closed }); }
+async function moveEra(id, dir){
+  const list = sortedEras();
+  const i = list.findIndex(e=>e.id===id), j = i + dir;
+  if (i < 0 || j < 0 || j >= list.length) return;
+  [list[i], list[j]] = [list[j], list[i]];
+  const batch = db.batch();
+  list.forEach((e,k) => batch.update(db.collection('eras').doc(e.id), { order: k }));
+  await batch.commit();
+}
+async function sortErasByDate(){
+  const list = sortedEras();
+  const all = list.filter(e=>e.date).sort((a,b)=>a.date-b.date).concat(list.filter(e=>!e.date));
+  const batch = db.batch();
+  all.forEach((e,k) => batch.update(db.collection('eras').doc(e.id), { order: k }));
+  await batch.commit();
+  toast('Eras ordenadas por fecha (las que no tienen fecha quedan al final)');
+}
+/* Borra competiciones y logros duplicados (deja uno de cada uno) */
+async function cleanDuplicates(){
+  const del = [];
+  const hasPred = c => DB.predictions.some(p=>p.targetId===c.id);
+  const seenC = {};
+  DB.comps.slice().sort((a,b)=>(a.champion?0:1)-(b.champion?0:1) || (hasPred(a)?0:1)-(hasPred(b)?0:1) || (a.order||0)-(b.order||0)).forEach(c=>{
+    const k = [c.eraId, (c.name||'').trim().toLowerCase(), c.type].join('|');
+    if (seenC[k]) del.push(['comps', c.id]); else seenC[k] = 1;
+  });
+  const nComps = del.length;
+  const seenA = {};
+  DB.achievements.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)).forEach(a=>{
+    const k = [a.eraId, a.countryId, a.type, a.label||''].join('|');
+    if (seenA[k]) del.push(['achievements', a.id]); else seenA[k] = 1;
+  });
+  const nAch = del.length - nComps;
+  if (!del.length) return toast('No encontré duplicados 👍');
+  if (!confirm(`Encontré ${nComps} competiciones y ${nAch} logros duplicados. Se borra el repetido y se conserva uno de cada uno. ¿Seguir?`)) return;
+  try {
+    for (let i = 0; i < del.length; i += 400){
+      const batch = db.batch();
+      del.slice(i, i+400).forEach(([col,id]) => batch.delete(db.collection(col).doc(id)));
+      await batch.commit();
+    }
+    toast('Duplicados eliminados: el ranking se recalculó solo');
+  } catch(err){ toast('Error: '+(err.message||err), true); }
+}
 function deleteEra(id, name){
-  openModal(`<h3>Eliminar era</h3><p>¿Eliminar <b>${esc(name)}</b> y sus competiciones? Los partidos, logros y pronósticos de esa era quedarán como historial pero sin era asociada.</p>
+  openModal(`<h3>Eliminar era</h3><p>¿Eliminar <b>${esc(name)}</b>, sus competiciones y los logros (puntos) de esa era? Los partidos y pronósticos quedan como historial.</p>
     <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
     <button class="btn danger" onclick="doDeleteEra('${id}')">Eliminar</button></div>`);
 }
@@ -1064,6 +1123,7 @@ async function doDeleteEra(id){
   try {
     const batch = db.batch();
     DB.comps.filter(c=>c.eraId===id).forEach(c => batch.delete(db.collection('comps').doc(c.id)));
+    DB.achievements.filter(a=>a.eraId===id).forEach(a => batch.delete(db.collection('achievements').doc(a.id)));
     batch.delete(db.collection('eras').doc(id));
     await batch.commit();
     toast('Era eliminada'); closeModal();
@@ -1071,7 +1131,7 @@ async function doDeleteEra(id){
 }
 /* ---------- COMPETICIONES ---------- */
 function adminComps(){
-  const comps = DB.comps.slice().sort((a,b)=>eraName(a.eraId).localeCompare(eraName(b.eraId)) || (a.order||0)-(b.order||0));
+  const comps = DB.comps.slice().sort((a,b)=>eraOrder(a.eraId)-eraOrder(b.eraId) || (a.order||0)-(b.order||0));
   return `
   <div class="card" style="max-width:560px">
     <h3>➕ Nueva competición</h3>
@@ -1127,13 +1187,17 @@ function settleComp(id){
     <button class="btn" onclick="doSettleComp('${id}')">Confirmar</button></div>`);
 }
 async function doSettleComp(id){
+  if (window._busySettle) return;        // evita duplicar el logro si tocás dos veces
+  window._busySettle = true;
+  setTimeout(()=>{ window._busySettle = false; }, 2500);
   const c = byId(DB.comps, id);
   const champId = $('scC').value;
   const type = c.type === 'premio' ? (c.kind || 'balonoro') : c.type;
   try {
     const batch = db.batch();
     batch.update(db.collection('comps').doc(id), { champion: champId, status: 'cerrado' });
-    batch.set(db.collection('achievements').doc(), { eraId: c.eraId, countryId: champId, type,
+    // ID fijo por competición: si se define el campeón otra vez, REEMPLAZA el logro en vez de sumar otro
+    batch.set(db.collection('achievements').doc('comp_' + id), { compId: id, eraId: c.eraId, countryId: champId, type,
       points: POINTS[type], label: c.name, createdAt: Date.now() });
     const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
     const winByUser = {};
@@ -1159,7 +1223,10 @@ async function snapCompOdds(id){
 }
 async function deleteComp(id){
   if (!confirm('¿Eliminar esta competición?')) return;
-  await db.collection('comps').doc(id).delete();
+  const b = db.batch();
+  b.delete(db.collection('comps').doc(id));
+  DB.achievements.filter(a=>a.compId===id).forEach(a => b.delete(db.collection('achievements').doc(a.id)));
+  await b.commit();
   toast('Competición eliminada');
 }
 /* ---------- PARTIDOS ---------- */
@@ -1227,6 +1294,11 @@ function finishMatch(id){
     <button class="btn" onclick="doFinishMatch('${id}')">Finalizar partido</button></div>`);
 }
 async function doFinishMatch(id){
+  if (window._busyFinish) return;        // evita pagar los premios dos veces
+  window._busyFinish = true;
+  setTimeout(()=>{ window._busyFinish = false; }, 2500);
+  const m0 = byId(DB.matches, id);
+  if (m0 && m0.status === 'finalizado') return toast('Ese partido ya está finalizado', true);
   const sA = Math.max(0, Math.floor(+$('fsA').value||0)), sB = Math.max(0, Math.floor(+$('fsB').value||0));
   const result = sA > sB ? 'A' : sA < sB ? 'B' : 'D';
   try {
