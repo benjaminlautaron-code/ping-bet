@@ -1,0 +1,1608 @@
+<!DOCTYPE html>
+<!--
+=====================================================================
+  PING BET - App de pronósticos deportivos con moneda virtual
+  Un solo archivo: HTML + CSS + JS. PWA instalable. Firebase.
+
+  ============ GUÍA RÁPIDA DE INSTALACIÓN ============
+  1) Crea un proyecto gratis en https://console.firebase.google.com
+  2) Crea una app Web (</>) y copia el objeto firebaseConfig.
+  3) Pega ese objeto más abajo en CONFIG.firebase.
+  4) En Authentication > Sign-in method, habilita "Email/contraseña".
+  5) En Firestore Database, crea la base de datos (modo producción).
+  6) Edita CONFIG.ADMIN_EMAIL con el email con el que vas a
+     registrarte como administrador (ÚNICO admin).
+  7) Publica el archivo (por ej. Firebase Hosting) y entra primero
+     vos: tu cuenta queda como administrador.
+  8) Ve a Firestore > Reglas y pega las reglas del bloque de abajo.
+  9) Para PWA completa, sube también un archivo sw.js con el contenido
+     del comentario "SERVICE WORKER" al final de este archivo.
+
+  ============ REGLAS DE SEGURIDAD DE FIRESTORE ============
+  (Firestore Database > Reglas. Reemplazá TU_EMAIL por tu email real.
+   Tiene que ser EXACTAMENTE el mismo email que CONFIG.ADMIN_EMAIL)
+
+rules_version = '2';
+service cloud.firestore {
+  function isAdmin() {
+    return request.auth != null && request.auth.token.email == 'benjaminlautaron@gmail.com';
+  }
+  match /databases/{database}/documents {
+    match /invites/{code} {
+      allow read: if request.auth != null;
+      allow create, delete: if isAdmin();
+      allow update: if isAdmin()
+        || (request.auth != null
+            && resource.data.usedBy == null
+            && request.resource.data.usedBy == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy','usedAt']));
+    }
+    match /users/{uid} {
+      allow read: if request.auth != null;
+      allow create: if request.auth.uid == uid
+        && request.resource.data.isAdmin == (request.auth.token.email == 'benjaminlautaron@gmail.com')
+        && request.resource.data.coins == 1000;
+      // Un participante solo puede editar su perfil y BAJAR sus monedas (apuestas/canjes)
+      allow update: if isAdmin()
+        || (request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys()
+                 .hasOnly(['publicName','photoURL','coins'])
+            && request.resource.data.coins <= resource.data.coins);
+      allow delete: if isAdmin();
+    }
+    match /eras/{id}     { allow read: if request.auth != null; allow write: if isAdmin(); }
+    match /comps/{id}    { allow read: if request.auth != null; allow write: if isAdmin(); }
+    match /matches/{id}  { allow read: if request.auth != null; allow write: if isAdmin(); }
+    match /countries/{id}{ allow read: if request.auth != null; allow write: if isAdmin(); }
+    match /achievements/{id} { allow read: if request.auth != null; allow write: if isAdmin(); }
+    match /oddsHistory/{id}  { allow read: if request.auth != null; allow write: if isAdmin(); }
+    match /rewards/{id}  { allow read: if request.auth != null; allow write: if isAdmin(); }
+    match /notices/{id} {
+      allow read: if request.auth != null;
+      allow create: if isAdmin()
+        || (request.auth != null
+            && request.resource.data.kind == 'canje'
+            && request.resource.data.uid == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+    match /predictions/{id} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pendiente'
+        && request.resource.data.stake is number
+        && request.resource.data.stake > 0
+        && request.resource.data.odds is number
+        && request.resource.data.odds > 1;
+      allow update, delete: if isAdmin();
+    }
+    match /redemptions/{id} {
+      allow read: if request.auth != null;
+      allow create: if request.auth != null
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.status == 'pendiente'
+        && request.resource.data.cost is number
+        && request.resource.data.cost > 0;
+      allow update, delete: if isAdmin();
+    }
+  }
+}
+  ============ FIN DE REGLAS ============
+=====================================================================
+-->
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#070b09">
+<meta name="description" content="PING BET - Pronósticos deportivos con moneda virtual">
+<title>PING BET</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23070b09'/%3E%3Ccircle cx='32' cy='32' r='22' fill='none' stroke='%2300e676' stroke-width='3'/%3E%3Cpath d='M32 12 L44 24 L38 42 L26 42 L20 24 Z' fill='none' stroke='%2300e676' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23070b09'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2300e676' stroke-width='3'/%3E%3C/svg%3E">
+<script>
+/* Manifest PWA embebido */
+(function(){
+  var manifest = {
+    name: "PING BET", short_name: "PING BET", start_url: ".", scope: ".",
+    display: "standalone", orientation: "portrait-primary",
+    background_color: "#070b09", theme_color: "#00e676",
+    icons: [{ src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23070b09'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2300e676' stroke-width='3'/%3E%3C/svg%3E", sizes: "any", type: "image/svg+xml", purpose: "any" }]
+  };
+  var l = document.createElement('link'); l.rel = 'manifest';
+  l.href = 'data:application/manifest+json,' + encodeURIComponent(JSON.stringify(manifest));
+  document.head.appendChild(l);
+})();
+/* Service worker opcional (funciona al servir por HTTPS con sw.js aparte) */
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  try { navigator.serviceWorker.register('sw.js').catch(function(){}); } catch(e){}
+}
+</script>
+<style>
+:root{
+  --bg:#070b09; --panel:#0f1712; --panel2:#151f19; --line:#1e2c23; --line2:#2a4032;
+  --green:#00e676; --green-d:#00b35c; --green-soft:rgba(0,230,118,.12);
+  --text:#e9f6ef; --muted:#8fa99a; --red:#ff5252; --gold:#ffd54f; --blue:#4fc3f7;
+  --r:14px; --shadow:0 10px 30px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{
+  background:radial-gradient(1200px 600px at 80% -10%, rgba(0,230,118,.08), transparent 60%),
+             radial-gradient(900px 500px at -10% 110%, rgba(0,230,118,.05), transparent 60%), var(--bg);
+  color:var(--text); font-family:'Segoe UI',system-ui,-apple-system,Roboto,sans-serif;
+  min-height:100vh; -webkit-tap-highlight-color:transparent;
+}
+.hidden{display:none !important}
+h1,h2,h3{font-weight:700;letter-spacing:.3px}
+a{color:var(--green)}
+/* ---------- AUTH ---------- */
+#authScreen{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:18px}
+.auth-card{width:100%;max-width:420px;background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:28px 24px;box-shadow:var(--shadow)}
+.logo{font-size:34px;font-weight:800;text-align:center;letter-spacing:2px;
+  background:linear-gradient(90deg,#00e676,#aef7cd);-webkit-background-clip:text;background-clip:text;color:transparent}
+.logo small{display:block;font-size:11px;letter-spacing:4px;color:var(--muted);-webkit-text-fill-color:var(--muted);margin-top:2px}
+.tabs{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:4px;margin:20px 0 16px}
+.tabs button{flex:1;padding:10px;border:0;background:transparent;color:var(--muted);border-radius:9px;font-weight:600;cursor:pointer;font-size:14px}
+.tabs button.on{background:var(--green-soft);color:var(--green)}
+/* ---------- FORM ---------- */
+label.f{display:block;margin:12px 0 4px;font-size:12px;color:var(--muted);font-weight:600;letter-spacing:.5px}
+input,select,textarea{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--text);
+  border-radius:10px;padding:11px 12px;font-size:15px;outline:none;transition:border .15s}
+input:focus,select:focus,textarea:focus{border-color:var(--green-d)}
+textarea{resize:vertical;min-height:70px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:linear-gradient(180deg,var(--green),var(--green-d));
+  color:#04140b;border:0;border-radius:11px;padding:11px 18px;font-weight:700;font-size:14px;cursor:pointer;transition:transform .08s,filter .15s}
+.btn:hover{filter:brightness(1.08)} .btn:active{transform:scale(.97)}
+.btn.ghost{background:transparent;color:var(--green);border:1px solid var(--line2)}
+.btn.sm{padding:6px 12px;font-size:12.5px;border-radius:9px}
+.btn.danger{background:linear-gradient(180deg,#ff6b6b,#e53935);color:#fff}
+.btn.wide{width:100%}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+/* ---------- LAYOUT APP ---------- */
+#appScreen{display:flex;min-height:100vh}
+#sidebar{width:225px;min-height:100vh;border-right:1px solid var(--line);background:rgba(10,16,12,.7);
+  position:sticky;top:0;display:flex;flex-direction:column;padding:18px 12px;gap:4px;flex-shrink:0}
+#sidebar .logo{font-size:22px;margin-bottom:18px;text-align:left;padding-left:8px}
+.navitem{display:flex;align-items:center;gap:10px;padding:11px 12px;border-radius:11px;color:var(--muted);
+  font-weight:600;font-size:14px;cursor:pointer;border:0;background:transparent;width:100%;text-align:left;transition:all .15s}
+.navitem:hover{color:var(--text);background:rgba(255,255,255,.03)}
+.navitem.on{background:var(--green-soft);color:var(--green)}
+.navitem .ic{width:20px;text-align:center}
+#userChip{margin-top:auto;background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;gap:10px;align-items:center}
+#userChip img{width:34px;height:34px;border-radius:50%;object-fit:cover;background:#1c2a22}
+#userChip .nm{font-size:13px;font-weight:700;line-height:1.2}
+#userChip .rl{font-size:10.5px;color:var(--muted)}
+#main{flex:1;min-width:0;padding:0 0 80px}
+#topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:14px 20px;background:rgba(7,11,9,.85);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+#topbar h2{font-size:18px;flex:1}
+#topbar .coins{background:var(--green-soft);color:var(--green);border:1px solid var(--line2);
+  padding:7px 13px;border-radius:20px;font-weight:800;font-size:14px;white-space:nowrap}
+#view{padding:20px;max-width:1150px;margin:0 auto}
+#bottomnav{display:none;position:fixed;bottom:0;left:0;right:0;z-index:40;background:rgba(10,16,12,.95);
+  backdrop-filter:blur(10px);border-top:1px solid var(--line);padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+#bottomnav .navitem{flex-direction:column;gap:3px;font-size:10px;padding:7px 4px;flex:1;align-items:center;text-align:center}
+/* ---------- COMPONENTES ---------- */
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px;box-shadow:var(--shadow)}
+.card h3{font-size:15px;margin-bottom:12px;color:var(--green)}
+.grid{display:grid;gap:14px}
+.g2{grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.g3{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.g4{grid-template-columns:repeat(auto-fit,minmax(170px,1fr))}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:14px}
+.stat .v{font-size:24px;font-weight:800;color:var(--green)}
+.stat .l{font-size:11.5px;color:var(--muted);margin-top:3px;letter-spacing:.4px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.spacer{flex:1}
+.muted{color:var(--muted);font-size:13px}
+.sec-title{margin:26px 0 12px;font-size:16px;color:var(--green);display:flex;align-items:center;gap:8px}
+.sec-title::after{content:"";flex:1;height:1px;background:var(--line)}
+.badge{display:inline-block;padding:3px 9px;border-radius:20px;font-size:11px;font-weight:700}
+.b-pend{background:rgba(255,213,79,.14);color:var(--gold)}
+.b-gana{background:var(--green-soft);color:var(--green)}
+.b-pier{background:rgba(255,82,82,.14);color:var(--red)}
+.b-info{background:rgba(79,195,247,.14);color:var(--blue)}
+.tbl-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:520px}
+th{background:var(--panel2);color:var(--muted);text-align:left;padding:10px 12px;font-size:11px;letter-spacing:.8px;text-transform:uppercase}
+td{padding:10px 12px;border-top:1px solid var(--line)}
+tr:hover td{background:rgba(255,255,255,.02)}
+.pos{font-weight:800;color:var(--muted)}
+.pos.top{color:var(--gold)}
+.list-item{display:flex;gap:12px;align-items:flex-start;padding:12px 0;border-bottom:1px solid var(--line)}
+.list-item:last-child{border-bottom:0}
+.avatar{width:40px;height:40px;border-radius:50%;object-fit:cover;background:#1c2a22;flex-shrink:0}
+.avatar.def{display:flex;align-items:center;justify-content:center;font-weight:800;color:var(--green);background:#12211a}
+.match-card{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:14px}
+.match-card .teams{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.team{display:flex;flex-direction:column;align-items:center;gap:4px;flex:1;text-align:center;font-size:13.5px;font-weight:600}
+.team .fl{font-size:30px}
+.vs{color:var(--muted);font-size:11px;font-weight:800}
+.odds-row{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px}
+.odds-btn{background:var(--bg);border:1px solid var(--line2);border-radius:10px;padding:9px 6px;cursor:pointer;color:var(--text);text-align:center;transition:all .15s}
+.odds-btn:hover{border-color:var(--green-d)}
+.odds-btn.sel{border-color:var(--green);background:var(--green-soft)}
+.odds-btn .o{font-weight:800;color:var(--green);font-size:15px}
+.odds-btn .t{font-size:10.5px;color:var(--muted);margin-bottom:2px}
+.flag-big{font-size:34px}
+/* modal */
+#modalRoot{position:fixed;inset:0;z-index:100;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.65);padding:16px;backdrop-filter:blur(3px)}
+#modalRoot.open{display:flex}
+.modal{background:var(--panel);border:1px solid var(--line2);border-radius:16px;padding:20px;width:100%;max-width:520px;max-height:88vh;overflow-y:auto;box-shadow:var(--shadow)}
+.modal h3{color:var(--green);margin-bottom:14px}
+.modal .actions{display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+/* toast */
+#toast{position:fixed;bottom:80px;left:50%;transform:translateX(-50%);z-index:200;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
+.toast{background:#10251a;border:1px solid var(--green-d);color:var(--text);padding:11px 18px;border-radius:12px;font-size:13.5px;font-weight:600;box-shadow:var(--shadow);animation:pop .2s}
+.toast.err{border-color:var(--red);background:#251010}
+@keyframes pop{from{opacity:0;transform:translateY(8px)}to{opacity:1}}
+.chart-box{background:var(--panel2);border:1px solid var(--line);border-radius:12px;padding:14px;position:relative}
+.notice{border-left:3px solid var(--green);padding:10px 14px;background:var(--panel2);border-radius:0 10px 10px 0;margin-bottom:10px}
+.notice.canje{border-left-color:var(--gold)}
+.notice .n-date{font-size:11px;color:var(--muted)}
+.searchbar{margin-bottom:12px}
+@media(max-width:900px){
+  #sidebar{display:none}
+  #bottomnav{display:flex}
+  #view{padding:14px}
+  #topbar{padding:12px 14px}
+}
+@media(min-width:901px){ #topbar h2{font-size:20px} }
+</style>
+</head>
+<body>
+
+<!-- ================= PANTALLA AUTH ================= -->
+<div id="authScreen">
+  <div class="auth-card">
+    <div class="logo">PING BET<small>PRONÓSTICOS & RECOMPENSAS</small></div>
+    <div class="tabs">
+      <button id="tabLogin" class="on" onclick="authTab('login')">Iniciar sesión</button>
+      <button id="tabReg" onclick="authTab('reg')">Crear cuenta</button>
+    </div>
+
+    <form id="loginForm" onsubmit="doLogin(event)">
+      <label class="f">EMAIL</label><input id="liEmail" type="email" required placeholder="tu@email.com">
+      <label class="f">CONTRASEÑA</label><input id="liPass" type="password" required placeholder="••••••••">
+      <br><br>
+      <button class="btn wide" type="submit">Entrar</button>
+      <br><br>
+      <button type="button" class="btn ghost wide sm" onclick="resetPass()">Olvidé mi contraseña</button>
+    </form>
+
+    <form id="regForm" class="hidden" onsubmit="doRegister(event)">
+      <label class="f">CÓDIGO DE INVITACIÓN *</label><input id="rgInvite" required placeholder="Ej: AB12CD34">
+      <div class="muted" style="margin-top:4px">Solo podés registrarte con un enlace o código generado por el administrador.</div>
+      <label class="f">EMAIL *</label><input id="rgEmail" type="email" required placeholder="tu@email.com">
+      <label class="f">USUARIO *</label><input id="rgUser" required maxlength="18" placeholder="sin espacios">
+      <label class="f">NOMBRE PÚBLICO *</label><input id="rgName" required maxlength="24" placeholder="Cómo te verán los demás">
+      <label class="f">CONTRASEÑA *</label><input id="rgPass" type="password" required minlength="6" placeholder="mínimo 6 caracteres">
+      <label class="f">IMAGEN DE PERFIL (opcional)</label><input id="rgPhoto" type="file" accept="image/*">
+      <br><br>
+      <button class="btn wide" type="submit">Crear cuenta</button>
+    </form>
+  </div>
+</div>
+
+<!-- ================= APP ================= -->
+<div id="appScreen" class="hidden">
+  <aside id="sidebar">
+    <div class="logo">PING BET</div>
+    <div id="sideNav"></div>
+    <div id="userChip"></div>
+  </aside>
+  <div id="main">
+    <div id="topbar">
+      <h2 id="viewTitle">Inicio</h2>
+      <select id="eraSelect" style="width:auto;min-width:150px" onchange="setEraFilter(this.value)"></select>
+      <div class="coins" id="coinsChip">🪙 0</div>
+    </div>
+    <section id="view"></section>
+  </div>
+  <nav id="bottomnav"></nav>
+</div>
+
+<div id="modalRoot" onclick="if(event.target===this)closeModal()"><div class="modal" id="modalBox"></div></div>
+<div id="toast"></div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.3/dist/chart.umd.min.js"></script>
+<script>
+/* =====================================================================
+   CONFIGURACIÓN  (editá estos valores)
+===================================================================== */
+const CONFIG = {
+  firebase: {
+    apiKey: "AIzaSyAKsIGRSC7jO-wqFo17l8Yu93b8JCGdddE",
+    authDomain: "ping-pong-bet.firebaseapp.com",
+    projectId: "ping-pong-bet",
+    storageBucket: "ping-pong-bet.firebasestorage.app",
+    messagingSenderId: "429071119931",
+    appId: "1:429071119931:web:a3b81b137977457f460e1e"
+  },
+  ADMIN_EMAIL: "benjaminlautaron@gmail.com", // ÚNICA cuenta con panel de administración
+  INITIAL_COINS: 1000, // monedas iniciales de cada cuenta nueva
+  APP_NAME: "PING BET"
+};
+
+/* Puntuación oficial de países (no editable desde la app: son las reglas del proyecto) */
+const POINTS = {
+  liga: 25, mundial: 50, finalissima: 90, goleador: 10,
+  saque: 10, defensa: 10, balonoro: 20, descenso: -30
+};
+const POINT_LABELS = {
+  liga: 'Campeón de Liga (+25)', mundial: 'Campeón de Mundial (+50)',
+  finalissima: 'Campeón de Finalissima (+90)', goleador: 'Mayor goleador (+10)',
+  saque: 'Mejor saque (+10)', defensa: 'Mejor defensa (+10)',
+  balonoro: 'Balón de Oro (+20)', descenso: 'Descenso (-30)'
+};
+const COMP_TYPES = {
+  liga: 'Liga', mundial: 'Mundial', finalissima: 'Finalissima', premio: 'Premio individual'
+};
+const AWARD_KINDS = { goleador: 'Mayor goleador', saque: 'Mejor saque', defensa: 'Mejor defensa', balonoro: 'Balón de Oro' };
+const DEFAULT_ERA_COMPS = ['Liga 1','Liga 2','Mundial 1','Liga 3','Liga 4','Mundial 2','Finalissima','Balón de Oro'];
+function defaultTypeFor(name){
+  const n = name.toLowerCase();
+  if (n.startsWith('liga')) return 'liga';
+  if (n.startsWith('mundial')) return 'mundial';
+  if (n.startsWith('finalissima')) return 'finalissima';
+  return 'premio';
+}
+/* =====================================================================
+   ESTADO GLOBAL
+===================================================================== */
+let auth, db;
+let me = null;                       // documento del usuario logueado
+let DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
+           predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[] };
+let activeView = 'home';
+let eraFilter = 'all';               // 'all' o id de era
+let charts = {};
+let authUnsub = null;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?'':s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtDate = t => new Date(t).toLocaleDateString('es-AR',{day:'2-digit',month:'short',year:'numeric'});
+const fmtDateTime = t => new Date(t).toLocaleString('es-AR',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});
+const coin = n => '🪙 ' + Math.round(n).toLocaleString('es-AR');
+const byId = (arr,id) => arr.find(x => x.id === id) || null;
+const cName = id => (byId(DB.countries,id)||{}).name || '?';
+const cFlag = id => (byId(DB.countries,id)||{}).flag || '🏳️';
+const uid = () => auth.currentUser ? auth.currentUser.uid : null;
+const isAdmin = () => !!(me && me.isAdmin);
+
+function toast(msg, err){
+  const t = document.createElement('div');
+  t.className = 'toast' + (err ? ' err' : '');
+  t.textContent = msg;
+  $('toast').appendChild(t);
+  setTimeout(()=>t.remove(), 3800);
+}
+function openModal(html){ $('modalBox').innerHTML = html; $('modalRoot').classList.add('open'); }
+function closeModal(){ $('modalRoot').classList.remove('open'); }
+
+/* =====================================================================
+   RANKING Y CUOTAS (lógica central)
+===================================================================== */
+// Puntos de un país: suma de logros + ajuste manual del admin
+function countryPoints(countryId, era){ // era = 'all' o id
+  let p = 0;
+  DB.achievements.forEach(a => {
+    if (a.countryId === countryId && (era === 'all' || a.eraId === era)) p += a.points;
+  });
+  const c = byId(DB.countries, countryId);
+  if (c && era === 'all' && c.manualPoints) p += c.manualPoints;
+  return p;
+}
+function ranking(era){
+  return DB.countries.slice()
+    .map(c => ({ ...c, pts: countryPoints(c.id, era) }))
+    .sort((a,b) => b.pts - a.pts || a.name.localeCompare(b.name));
+}
+// Rating para cuotas: puntos históricos (mínimo base 100)
+const ratingOf = id => 100 + Math.max(0, countryPoints(id, 'all'));
+// Cuotas de partido (estilo Elo, ficticias)
+function matchOdds(idA, idB){
+  const ra = ratingOf(idA), rb = ratingOf(idB);
+  const expA = 1 / (1 + Math.pow(10, -(ra - rb) / 400));
+  const pDraw = 0.26;
+  const pA = expA * (1 - pDraw), pB = (1 - expA) * (1 - pDraw);
+  const cl = (o) => Math.min(15, Math.max(1.05, o));
+  return {
+    a: Math.round(cl((1/pA) * 0.92) * 100) / 100,
+    d: Math.round(cl((1/pDraw) * 0.9) * 100) / 100,
+    b: Math.round(cl((1/pB) * 0.92) * 100) / 100
+  };
+}
+// Cuotas de campeón / premio para todos los países, ordenadas por ranking
+function championOddsMap(){
+  const r = ranking('all');
+  const max = r.length ? r[0].pts : 0;
+  const map = {};
+  r.forEach((c, i) => {
+    const o = Math.min(40, Math.max(1.4, 1.6 + i * 0.7 + Math.max(0, max - c.pts) / 60));
+    map[c.id] = Math.round(o * 100) / 100;
+  });
+  return map;
+}
+async function snapshotOdds(targetId, label, odds){
+  await db.collection('oddsHistory').add({ targetId, label, odds, at: Date.now() });
+}
+/* =====================================================================
+   AUTH
+===================================================================== */
+function authTab(t){
+  $('tabLogin').classList.toggle('on', t==='login');
+  $('tabReg').classList.toggle('on', t==='reg');
+  $('loginForm').classList.toggle('hidden', t!=='login');
+  $('regForm').classList.toggle('hidden', t!=='reg');
+}
+async function doLogin(e){
+  e.preventDefault();
+  try {
+    await auth.signInWithEmailAndPassword($('liEmail').value.trim(), $('liPass').value);
+  } catch(err){ toast('Email o contraseña incorrectos', true); }
+}
+async function resetPass(){
+  const em = $('liEmail').value.trim();
+  if (!em) return toast('Escribí tu email primero', true);
+  try {
+    await auth.sendPasswordResetEmail(em);
+    toast('Te enviamos un email para recuperar la contraseña');
+  } catch(err){ toast('No se pudo enviar el email de recuperación', true); }
+}
+async function doRegister(e){
+  e.preventDefault();
+  const code = $('rgInvite').value.trim().toUpperCase();
+  const email = $('rgEmail').value.trim();
+  const username = $('rgUser').value.trim().replace(/\s+/g,'');
+  const publicName = $('rgName').value.trim();
+  const pass = $('rgPass').value;
+  window.registering = true;
+  let cred = null;
+  try {
+    cred = await auth.createUserWithEmailAndPassword(email, pass);
+    // validar invitación ya autenticados (las reglas lo exigen)
+    const inv = await db.collection('invites').doc(code).get();
+    if (!inv.exists || inv.data().usedBy){
+      await cred.user.delete();
+      window.registering = false;
+      return toast('Código de invitación inválido o ya usado', true);
+    }
+    // usuario único
+    const q = await db.collection('users').where('username','==',username).get();
+    if (!q.empty){
+      await cred.user.delete();
+      window.registering = false;
+      return toast('Ese usuario ya está en uso, elegí otro', true);
+    }
+    let photo = '';
+    if ($('rgPhoto').files[0]) photo = await fileToDataUrl($('rgPhoto').files[0], 128, .72);
+    await db.collection('users').doc(cred.user.uid).set({
+      username, publicName, email,
+      photoURL: photo,
+      coins: CONFIG.INITIAL_COINS,
+      isAdmin: email.toLowerCase() === CONFIG.ADMIN_EMAIL.toLowerCase(),
+      stats: { total: 0, aciertos: 0 },
+      createdAt: Date.now()
+    });
+    await inv.ref.update({ usedBy: cred.user.uid, usedAt: Date.now() });
+    window.registering = false;
+    toast('¡Cuenta creada! Bienvenido a PING BET');
+  } catch(err){
+    window.registering = false;
+    if (err && err.code === 'auth/email-already-in-use') toast('Ese email ya tiene cuenta', true);
+    else toast('No se pudo crear la cuenta: ' + (err.message||err), true);
+  }
+}
+function fileToDataUrl(file, size, q){
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        const s = Math.min(1, size / Math.max(img.width, img.height));
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        res(c.toDataURL('image/jpeg', q));
+      };
+      img.onerror = rej;
+      img.src = r.result;
+    };
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+async function logout(){ if (authUnsub) authUnsub(); authUnsub = null; await auth.signOut(); }
+
+/* =====================================================================
+   ARRANQUE Y SINCRONIZACIÓN EN TIEMPO REAL
+===================================================================== */
+function init(){
+  firebase.initializeApp(CONFIG.firebase);
+  auth = firebase.auth();
+  db = firebase.firestore();
+
+  const urlCode = new URLSearchParams(location.search).get('invite');
+  if (urlCode){ $('rgInvite').value = urlCode.toUpperCase(); authTab('reg'); }
+
+  auth.onAuthStateChanged(async user => {
+    // limpiar listeners anteriores
+    if (authUnsub){ authUnsub.forEach(u => u()); }
+    authUnsub = null;
+    Object.values(charts).forEach(c => c.destroy()); charts = {};
+    if (!user){
+      me = null; DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
+                        predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[] };
+      $('appScreen').classList.add('hidden');
+      $('authScreen').classList.remove('hidden');
+      return;
+    }
+    // esperar doc de usuario (se crea en el registro)
+    let snap = await db.collection('users').doc(user.uid).get();
+    if (!snap.exists && !window.registering){
+      // cuenta auth sin documento (p. ej. registro directo): crearla como participante
+      await db.collection('users').doc(user.uid).set({
+        username: 'user' + Math.floor(Math.random()*9999),
+        publicName: user.email.split('@')[0],
+        email: user.email, photoURL: '',
+        coins: CONFIG.INITIAL_COINS,
+        isAdmin: (user.email||'').toLowerCase() === CONFIG.ADMIN_EMAIL.toLowerCase(),
+        stats: { total: 0, aciertos: 0 }, createdAt: Date.now()
+      });
+    }
+    $('authScreen').classList.add('hidden');
+    $('appScreen').classList.remove('hidden');
+    startListeners(user.uid);
+    setView('home');
+  });
+}
+function startListeners(myUid){
+  authUnsub = [];
+  const on = (col, key, arrFn) => {
+    authUnsub.push(db.collection(col).onSnapshot(s => {
+      DB[key] = s.docs.map(d => ({ id: d.id, ...d.data() }));
+      arrFn && arrFn();
+    }, e => console.warn(col, e.message)));
+  };
+  on('users','users'); on('eras','eras'); on('comps','comps'); on('matches','matches');
+  on('countries','countries'); on('achievements','achievements'); on('predictions','predictions');
+  on('oddsHistory','oddsHistory'); on('rewards','rewards'); on('redemptions','redemptions');
+  on('notices','notices'); on('invites','invites');
+  // doc propio en vivo (monedas, stats)
+  authUnsub.push(db.collection('users').doc(myUid).onSnapshot(s => {
+    me = s.exists ? { id: s.id, ...s.data() } : null;
+    renderChrome();
+    refreshView();
+  }));
+}
+/* ---------- chrome (nav, topbar, era select) ---------- */
+const NAV = [
+  { id:'home',   ic:'🏠', label:'Inicio' },
+  { id:'predict',ic:'🎯', label:'Pronósticos' },
+  { id:'ranking',ic:'🏆', label:'Ranking' },
+  { id:'stats',  ic:'📊', label:'Estadísticas' },
+  { id:'shop',   ic:'🛍️', label:'Tienda' },
+  { id:'profile',ic:'👤', label:'Perfil' },
+  { id:'admin',  ic:'⚙️', label:'Admin', admin:true }
+];
+const VIEW_TITLES = { home:'Inicio', predict:'Pronósticos', ranking:'Ranking de países', stats:'Estadísticas',
+                      shop:'Tienda de recompensas', profile:'Mi perfil', admin:'Panel de administración' };
+function renderChrome(){
+  if (!me) return;
+  const nav = NAV.filter(n => !n.admin || isAdmin());
+  $('sideNav').innerHTML = nav.map(n =>
+    `<button class="navitem ${activeView===n.id?'on':''}" onclick="setView('${n.id}')"><span class="ic">${n.ic}</span>${n.label}</button>`).join('');
+  // en móvil mostramos máx 6 + admin
+  $('bottomnav').innerHTML = nav.slice(0,6).map(n =>
+    `<button class="navitem ${activeView===n.id?'on':''}" onclick="setView('${n.id}')"><span class="ic" style="font-size:18px">${n.ic}</span>${n.label}</button>`).join('');
+  $('userChip').innerHTML =
+    (me.photoURL ? `<img src="${me.photoURL}" alt="">`
+                 : `<div class="avatar def" style="width:34px;height:34px">${esc((me.publicName||'?')[0].toUpperCase())}</div>`) +
+    `<div><div class="nm">${esc(me.publicName)}</div><div class="rl">${isAdmin()?'Administrador':'Participante'}</div></div>`;
+  $('coinsChip').textContent = '🪙 ' + (me.coins||0).toLocaleString('es-AR');
+  // selector de era
+  const opts = ['<option value="all">🌍 Histórico (todas las eras)</option>']
+    .concat(DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0)).map(e =>
+      `<option value="${e.id}" ${eraFilter===e.id?'selected':''}>${esc(e.name)}</option>`));
+  $('eraSelect').innerHTML = opts.join('');
+}
+function setEraFilter(v){ eraFilter = v; refreshView(); }
+function setView(v){
+  activeView = v;
+  $('viewTitle').textContent = VIEW_TITLES[v] || v;
+  renderChrome(); renderView();
+  window.scrollTo({top:0});
+}
+function refreshView(){ if (me && !$('appScreen').classList.contains('hidden')) renderView(); }
+function renderView(){
+  Object.values(charts).forEach(c => c.destroy()); charts = {};
+  const f = { home:viewHome, predict:viewPredict, ranking:viewRanking, stats:viewStats,
+              shop:viewShop, profile:viewProfile, admin:viewAdmin }[activeView];
+  if (f) f();
+}
+/* ---------- helpers de era ---------- */
+function myPreds(){ return DB.predictions.filter(p => p.uid === uid()); }
+function eraName(id){ const e = byId(DB.eras,id); return e ? e.name : 'Era eliminada'; }
+function predStatusBadge(p){
+  const m = { pendiente:'<span class="badge b-pend">Pendiente</span>',
+              ganada:'<span class="badge b-gana">Ganada</span>',
+              perdida:'<span class="badge b-pier">Perdida</span>',
+              anulada:'<span class="badge b-info">Anulada</span>' };
+  return m[p.status] || p.status;
+}
+function predLabel(p){
+  if (p.targetType === 'match'){
+    const m = byId(DB.matches, p.targetId);
+    if (!m) return 'Partido eliminado';
+    const r = m.status === 'finalizado' ? ` <span class="muted">(${m.scoreA} - ${m.scoreB})</span>` : '';
+    return `${cFlag(m.teamA)} ${esc(cName(m.teamA))} vs ${esc(cName(m.teamB))} ${cFlag(m.teamB)}${r}`;
+  }
+  if (p.targetType === 'champion'){
+    const c = byId(DB.comps, p.targetId);
+    return `Campeón de ${esc(c ? c.name : 'competición eliminada')}`;
+  }
+  const c = byId(DB.comps, p.targetId);
+  return `${esc(c ? c.name : 'Premio')}`;
+}
+function pickLabelOf(p){
+  if (p.targetType === 'match') return p.pick === 'A' ? 'Gana ' + cName(byId(DB.matches,p.targetId)?.teamA)
+    : p.pick === 'B' ? 'Gana ' + cName(byId(DB.matches,p.targetId)?.teamB) : 'Empate';
+  return p.pickLabel || '?';
+}
+
+/* =====================================================================
+   VISTA: INICIO (tablón de avisos + resumen)
+===================================================================== */
+function viewHome(){
+  const notices = DB.notices.slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,15);
+  const preds = myPreds().sort((a,b)=>b.createdAt-a.createdAt).slice(0,5);
+  const rk = ranking(eraFilter).slice(0,5);
+  const openMatches = DB.matches.filter(m => m.status !== 'finalizado' && (eraFilter==='all'||m.eraId===eraFilter)).length;
+  const activeComps = DB.comps.filter(c => c.status !== 'cerrado' && (eraFilter==='all'||c.eraId===eraFilter));
+  const resolved = myPreds().filter(p=>p.status==='ganada'||p.status==='perdida').length;
+  const aciertos = myPreds().filter(p=>p.status==='ganada').length;
+  $('view').innerHTML = `
+    <div class="grid g4">
+      <div class="stat"><div class="v">${myPreds().length}</div><div class="l">PRONÓSTICOS TOTALES</div></div>
+      <div class="stat"><div class="v">${aciertos}</div><div class="l">ACIERTOS</div></div>
+      <div class="stat"><div class="v">${resolved ? Math.round(100*aciertos/resolved)+'%' : '0%'}</div><div class="l">% DE ACIERTO</div></div>
+      <div class="stat"><div class="v">${openMatches + activeComps.length}</div><div class="l">MERCADOS ABIERTOS</div></div>
+    </div>
+    <div class="sec-title">📣 Tablón de avisos</div>
+    <div class="card">${ notices.length ? notices.map(n => `
+      <div class="notice ${n.kind==='canje'?'canje':''}">
+        <div style="font-weight:700;font-size:14px">${n.kind==='canje'?'🎁 ':''}${esc(n.text)}</div>
+        <div class="n-date">${fmtDateTime(n.createdAt)} · ${esc(n.author||'Administración')}</div>
+      </div>`).join('') : '<div class="muted">Todavía no hay avisos.</div>' }</div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="card"><h3>🏆 Top del ranking ${eraFilter==='all'?'histórico':esc(eraName(eraFilter))}</h3>
+        ${rk.length ? rk.map((c,i)=>`<div class="list-item">
+          <span class="pos ${i<3?'top':''}">#${i+1}</span><span class="flag-big" style="font-size:22px">${c.flag||'🏳️'}</span>
+          <div style="flex:1"><b>${esc(c.name)}</b></div><b style="color:var(--green)">${c.pts} pts</b></div>`).join('')
+          : '<div class="muted">El administrador todavía no creó países.</div>'}
+      </div>
+      <div class="card"><h3>🎯 Tus últimos pronósticos</h3>
+        ${preds.length ? preds.map(p=>`<div class="list-item">
+          <div style="flex:1"><b style="font-size:13.5px">${predLabel(p)}</b><br><span class="muted">${esc(pickLabelOf(p))} · cuota ${p.odds} · ${coin(p.stake)}</span></div>
+          ${predStatusBadge(p)}</div>`).join('')
+          : '<div class="muted">Todavía no hiciste pronósticos. ¡Andá a Pronósticos!</div>'}
+      </div>
+    </div>`;
+}
+/* =====================================================================
+   VISTA: PRONÓSTICOS
+===================================================================== */
+function viewPredict(){
+  const tabs = ['partidos','campeones','premios'];
+  if (!viewPredict.tab) viewPredict.tab = 'partidos';
+  const t = viewPredict.tab;
+  let body = '';
+  if (t === 'partidos') body = predictMatches();
+  if (t === 'campeones') body = predictChampions();
+  if (t === 'premios') body = predictAwards();
+  $('view').innerHTML = `
+    <div class="tabs" style="max-width:520px;margin-bottom:16px">
+      ${tabs.map(x=>`<button class="${t===x?'on':''}" onclick="viewPredict.tab='${x}';renderView()">${x[0].toUpperCase()+x.slice(1)}</button>`).join('')}
+    </div>${body}`;
+}
+function matchesFiltered(){ return DB.matches.filter(m => eraFilter==='all' || m.eraId===eraFilter); }
+function compsFiltered(types){
+  return DB.comps.filter(c => types.includes(c.type) && (eraFilter==='all'||c.eraId===eraFilter));
+}
+function predictMatches(){
+  const ms = matchesFiltered().sort((a,b)=>(a.date||0)-(b.date||0));
+  if (!DB.countries.length) return '<div class="card muted">El administrador todavía no cargó países.</div>';
+  if (!ms.length) return '<div class="card muted">No hay partidos cargados' + (eraFilter==='all'?'':' en esta era') + ' todavía.</div>';
+  const myByMatch = {};
+  myPreds().filter(p=>p.targetType==='match').forEach(p => { (myByMatch[p.targetId]=myByMatch[p.targetId]||[]).push(p); });
+  return ms.map(m => {
+    const fin = m.status === 'finalizado';
+    const odds = m.odds || matchOdds(m.teamA, m.teamB);
+    const mine = myByMatch[m.id] || [];
+    return `<div class="match-card" style="margin-bottom:14px">
+      <div class="row" style="margin-bottom:8px"><span class="badge b-info">${m.kind==='amistoso'?'Amistoso':'Oficial'}</span>
+        <span class="muted" style="font-size:12px">${esc(eraName(m.eraId))}${m.compId?' · '+esc((byId(DB.comps,m.compId)||{}).name||''):''} · ${m.date?fmtDate(m.date):''}</span>
+        <span class="spacer"></span>${fin?`<b style="font-size:16px">${m.scoreA} - ${m.scoreB}</b>`:'<span class="badge b-pend">Programado</span>'}</div>
+      <div class="teams">
+        <div class="team"><span class="fl">${cFlag(m.teamA)}</span>${esc(cName(m.teamA))}</div>
+        <div class="vs">VS</div>
+        <div class="team"><span class="fl">${cFlag(m.teamB)}</span>${esc(cName(m.teamB))}</div>
+      </div>
+      ${fin ? `<div class="muted" style="text-align:center">Partido finalizado</div>`
+      : `<div class="odds-row">
+          <button class="odds-btn" onclick="betMatch('${m.id}','A')"><div class="t">GANA ${esc(cName(m.teamA)).toUpperCase()}</div><div class="o">${odds.a}</div></button>
+          <button class="odds-btn" onclick="betMatch('${m.id}','D')"><div class="t">EMPATE</div><div class="o">${odds.d}</div></button>
+          <button class="odds-btn" onclick="betMatch('${m.id}','B')"><div class="t">GANA ${esc(cName(m.teamB)).toUpperCase()}</div><div class="o">${odds.b}</div></button>
+        </div>`}
+      ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(pickLabelOf(p))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
+    </div>`;
+  }).join('');
+}
+function betMatch(matchId, pick){
+  const m = byId(DB.matches, matchId);
+  const odds = (m.odds || matchOdds(m.teamA, m.teamB))[pick === 'A' ? 'a' : pick === 'D' ? 'd' : 'b'];
+  const label = pick === 'A' ? 'Gana ' + cName(m.teamA) : pick === 'B' ? 'Gana ' + cName(m.teamB) : 'Empate';
+  betModal({ targetType:'match', targetId:m.id, pick, pickLabel:label, odds,
+    title:`${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}` });
+}
+function predictChampions(){
+  const cs = compsFiltered(['liga','mundial','finalissima']);
+  if (!cs.length) return '<div class="card muted">No hay competiciones de liga/mundial/finalissima abiertas' + (eraFilter==='all'?'':' en esta era') + '.</div>';
+  const oddsMap = championOddsMap();
+  const myByComp = {};
+  myPreds().filter(p=>p.targetType==='champion').forEach(p => { (myByComp[p.targetId]=myByComp[p.targetId]||[]).push(p); });
+  return cs.sort((a,b)=>(a.order||0)-(b.order||0)).map(c => {
+    const mine = myByComp[c.id] || [];
+    const champ = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
+    return `<div class="card" style="margin-bottom:14px">
+      <div class="row"><h3 style="margin:0">👑 ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
+        <span class="spacer"></span>${c.status==='cerrado' ? (champ?`<span class="badge b-gana">Campeón: ${champ}</span>`:'<span class="badge b-info">Cerrada</span>') : '<span class="badge b-pend">En curso</span>'}</div>
+      <div class="muted" style="margin:6px 0 12px">Cuotas por ranking histórico. Elegí el país campeón.</div>
+      ${c.status==='cerrado' && !champ ? '' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
+        ${ranking('all').map(rk=>`<button class="odds-btn ${c.status==='cerrado'?'':''}" ${c.status==='cerrado'?'disabled':''} onclick="betChampion('${c.id}','${rk.id}')">
+          <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div></button>`).join('')}
+      </div>`}
+      ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(p.pickLabel||cName(p.pick))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
+    </div>`;
+  }).join('');
+}
+function betChampion(compId, countryId){
+  const c = byId(DB.comps, compId);
+  const odds = championOddsMap()[countryId];
+  betModal({ targetType:'champion', targetId:compId, pick:countryId, pickLabel:cName(countryId), odds,
+    title:`Campeón de ${c.name} (${eraName(c.eraId)})` });
+}
+function predictAwards(){
+  const cs = compsFiltered(['premio']);
+  if (!cs.length) return '<div class="card muted">No hay premios individuales cargados' + (eraFilter==='all'?'':' en esta era') + '.</div>';
+  const oddsMap = championOddsMap();
+  const myByComp = {};
+  myPreds().filter(p=>p.targetType==='award').forEach(p => { (myByComp[p.targetId]=myByComp[p.targetId]||[]).push(p); });
+  return cs.map(c => {
+    const mine = myByComp[c.id] || [];
+    const win = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
+    return `<div class="card" style="margin-bottom:14px">
+      <div class="row"><h3 style="margin:0">🎖️ ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
+        <span class="spacer"></span>${c.status==='cerrado' ? (win?`<span class="badge b-gana">Ganador: ${win}</span>`:'<span class="badge b-info">Cerrado</span>') : '<span class="badge b-pend">En curso</span>'}</div>
+      <div class="muted" style="margin:6px 0 12px">Elegí el país cuyo jugador/representante gana el premio.</div>
+      ${c.status==='cerrado' ? '' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
+        ${ranking('all').map(rk=>`<button class="odds-btn" onclick="betAward('${c.id}','${rk.id}')">
+          <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div></button>`).join('')}
+      </div>`}
+      ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(p.pickLabel||cName(p.pick))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
+    </div>`;
+  }).join('');
+}
+function betAward(compId, countryId){
+  const c = byId(DB.comps, compId);
+  betModal({ targetType:'award', targetId:compId, pick:countryId, pickLabel:cName(countryId),
+    odds: championOddsMap()[countryId], title:`${c.name} (${eraName(c.eraId)})` });
+}
+function betModal(bet){
+  openModal(`<h3>Confirmar pronóstico</h3>
+    <div class="card" style="box-shadow:none;margin-bottom:14px"><b>${esc(bet.title)}</b><br>
+    <span class="muted">Tu apuesta: <b style="color:var(--text)">${esc(bet.pickLabel)}</b> · cuota <b style="color:var(--green)">${bet.odds}</b></span></div>
+    <label class="f">MONEDAS A APOSTAR</label>
+    <input id="betStake" type="number" min="1" step="1" value="50">
+    <div class="muted" style="margin-top:8px">Ganancia potencial: <b id="betPot" style="color:var(--green)">🪙 ${Math.round(bet.odds*50)}</b> · Tenés ${coin(me.coins)}</div>
+    <div class="actions">
+      <button class="btn ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn" onclick="placeBet(${JSON.stringify(bet).replace(/"/g,'&quot;')})">Apostar</button>
+    </div>`);
+  $('betStake').addEventListener('input', e => {
+    const s = Math.max(0, +e.target.value || 0);
+    $('betPot').textContent = '🪙 ' + Math.round(s * bet.odds).toLocaleString('es-AR');
+  });
+}
+async function placeBet(bet){
+  const stake = Math.floor(+$('betStake').value || 0);
+  if (stake < 1) return toast('La apuesta mínima es 1 moneda', true);
+  if (stake > (me.coins||0)) return toast('No tenés suficientes monedas', true);
+  try {
+    await db.runTransaction(async tx => {
+      const uref = db.collection('users').doc(uid());
+      const u = await tx.get(uref);
+      if (!u.exists || u.data().coins < stake) throw new Error('Monedas insuficientes');
+      tx.update(uref, { coins: u.data().coins - stake });
+      tx.set(db.collection('predictions').doc(), {
+        uid: uid(), eraId: bet.targetType==='match' ? (byId(DB.matches,bet.targetId)||{}).eraId||eraFilter
+                        : (byId(DB.comps,bet.targetId)||{}).eraId||eraFilter,
+        targetType: bet.targetType, targetId: bet.targetId, pick: bet.pick,
+        pickLabel: bet.pickLabel, odds: bet.odds, stake,
+        status: 'pendiente', createdAt: Date.now()
+      });
+    });
+    toast('¡Pronóstico registrado!');
+    closeModal();
+  } catch(err){ toast('No se pudo apostar: ' + (err.message||err), true); }
+}
+
+/* =====================================================================
+   VISTA: RANKING
+===================================================================== */
+function viewRanking(){
+  const rk = ranking(eraFilter);
+  const trof = c => {
+    const t = { liga:0, mundial:0, finalissima:0, goleador:0, saque:0, defensa:0, balonoro:0 };
+    DB.achievements.forEach(a => { if (a.countryId===c.id && (eraFilter==='all'||a.eraId===eraFilter) && t[a.type]!=null) t[a.type]++; });
+    return t;
+  };
+  $('view').innerHTML = `
+    <div class="card">
+      <h3>🏆 Ranking de países ${eraFilter==='all'?'(histórico)':esc(eraName(eraFilter))}</h3>
+      <div class="tbl-wrap"><table>
+        <tr><th>#</th><th>País</th><th>Puntos</th><th>Ligas</th><th>Mundiales</th><th>Finalissimas</th><th>B. de Oro</th><th>Goleador</th><th>Saque</th><th>Defensa</th><th>Descensos</th></tr>
+        ${rk.length ? rk.map((c,i)=>{ const t=trof(c);
+          const desc = DB.achievements.filter(a=>a.countryId===c.id && a.type==='descenso' && (eraFilter==='all'||a.eraId===eraFilter)).length;
+          return `<tr><td class="pos ${i<3?'top':''}">${i+1}</td>
+            <td><span class="flag-big" style="font-size:20px">${c.flag||'🏳️'}</span> <b>${esc(c.name)}</b></td>
+            <td><b style="color:var(--green)">${c.pts}</b></td>
+            <td>${t.liga}</td><td>${t.mundial}</td><td>${t.finalissima}</td><td>${t.balonoro}</td>
+            <td>${t.goleador}</td><td>${t.saque}</td><td>${t.defensa}</td><td>${desc}</td></tr>`; }).join('')
+          : '<tr><td colspan="11" class="muted">Todavía no hay países creados.</td></tr>'}
+      </table></div>
+    </div>`;
+  // mini gráfico de barras
+  if (rk.length){
+    $('view').innerHTML += `<div class="sec-title">📈 Puntos por país</div>
+      <div class="chart-box"><canvas id="chRank" height="110"></canvas></div>`;
+    charts.rank = new Chart($('chRank'), { type:'bar',
+      data:{ labels: rk.map(c=>c.flag+' '+c.name), datasets:[{ label:'Puntos', data: rk.map(c=>c.pts), backgroundColor:'#00e67688', borderColor:'#00e676', borderWidth:1 }] },
+      options:{ responsive:true, plugins:{legend:{display:false}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:10}}}, y:{ticks:{color:'#8fa99a'}} } } });
+  }
+}
+/* =====================================================================
+   VISTA: ESTADÍSTICAS
+===================================================================== */
+function viewStats(){
+  // evolución de puntos: logros ordenados por fecha, acumulado por país seleccionado
+  const rk = ranking(eraFilter);
+  const achs = DB.achievements.filter(a => eraFilter==='all'||a.eraId===eraFilter).sort((a,b)=>a.createdAt-b.createdAt);
+  const titles = {};
+  DB.achievements.forEach(a => { if (['liga','mundial','finalissima'].includes(a.type) && (eraFilter==='all'||a.eraId===eraFilter)) titles[a.countryId]=(titles[a.countryId]||0)+1; });
+  const topTitles = Object.entries(titles).sort((a,b)=>b[1]-a[1]).slice(0,8);
+  // % aciertos propio
+  const mine = myPreds();
+  const g = mine.filter(p=>p.status==='ganada').length, pr = mine.filter(p=>p.status==='perdida').length, pe = mine.filter(p=>p.status==='pendiente').length;
+  // ranking de participantes
+  const users = DB.users.slice().map(u=>{
+    const ps = DB.predictions.filter(p=>p.uid===u.id);
+    const res = ps.filter(p=>p.status==='ganada'||p.status==='perdida');
+    return { ...u, tot: ps.length, acc: ps.filter(p=>p.status==='ganada').length,
+             pct: res.length ? Math.round(100*ps.filter(p=>p.status==='ganada').length/res.length) : 0 };
+  }).sort((a,b)=>b.acc-a.acc || b.pct-a.pct);
+  $('view').innerHTML = `
+    <div class="grid g4">
+      <div class="stat"><div class="v">${mine.length}</div><div class="l">MIS PRONÓSTICOS</div></div>
+      <div class="stat"><div class="v">${g}</div><div class="l">GANADOS</div></div>
+      <div class="stat"><div class="v">${mine.length?Math.round(100*g/Math.max(1,g+pr))+'%':'0%'}</div><div class="l">% ACIERTO (RESUELTOS)</div></div>
+      <div class="stat"><div class="v">${achs.length}</div><div class="l">LOGROS REGISTRADOS</div></div>
+    </div>
+    <div class="grid g2" style="margin-top:14px">
+      <div class="chart-box"><h3 style="color:var(--green);font-size:14px;margin-bottom:8px">🎯 Mis pronósticos</h3><canvas id="chMine" height="180"></canvas></div>
+      <div class="chart-box"><h3 style="color:var(--green);font-size:14px;margin-bottom:8px">🏅 Títulos por país (top 8)</h3><canvas id="chTitles" height="180"></canvas></div>
+    </div>
+    <div class="sec-title">📈 Evolución de puntos</div>
+    <div class="card">
+      <label class="f">PAÍS</label>
+      <select id="evCountry" onchange="drawEvolution()" style="max-width:300px">
+        ${rk.map(c=>`<option value="${c.id}">${c.flag} ${esc(c.name)}</option>`).join('')}
+      </select>
+      <div class="chart-box" style="margin-top:12px"><canvas id="chEvo" height="120"></canvas></div>
+    </div>
+    <div class="sec-title">💹 Evolución de cuotas</div>
+    <div class="card">
+      <label class="f">MERCADO</label>
+      <select id="oddsMarket" onchange="drawOddsEvo()" style="max-width:300px">
+        ${oddsMarketOptions()}
+      </select>
+      <div class="chart-box" style="margin-top:12px"><canvas id="chOdds" height="120"></canvas></div>
+    </div>
+    <div class="sec-title">👥 Ranking de participantes</div>
+    <div class="card"><div class="tbl-wrap"><table>
+      <tr><th>#</th><th>Participante</th><th>Pronósticos</th><th>Aciertos</th><th>% acierto</th><th>Monedas</th></tr>
+      ${users.map((u,i)=>`<tr><td class="pos ${i<3?'top':''}">${i+1}</td>
+        <td>${u.photoURL?`<img class="avatar" style="width:26px;height:26px" src="${u.photoURL}">`:`<span class="avatar def" style="width:26px;height:26px;display:inline-flex;font-size:12px">${esc((u.publicName||'?')[0].toUpperCase())}</span>`} ${esc(u.publicName)}</td>
+        <td>${u.tot}</td><td>${u.acc}</td><td>${u.pct}%</td><td>${coin(u.coins||0)}</td></tr>`).join('')}
+    </table></div></div>`;
+  charts.mine = new Chart($('chMine'), { type:'doughnut',
+    data:{ labels:['Ganadas','Perdidas','Pendientes'], datasets:[{ data:[g,pr,pe], backgroundColor:['#00e676','#ff5252','#ffd54f'], borderWidth:0 }] },
+    options:{ plugins:{legend:{labels:{color:'#e9f6ef'}}} } });
+  charts.titles = new Chart($('chTitles'), { type:'bar',
+    data:{ labels: topTitles.map(x=>cFlag(x[0])+' '+cName(x[0])), datasets:[{ label:'Títulos', data: topTitles.map(x=>x[1]), backgroundColor:'#ffd54f88', borderColor:'#ffd54f', borderWidth:1 }] },
+    options:{ plugins:{legend:{display:false}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:10}}}, y:{ticks:{color:'#8fa99a'},precision:0} } } });
+  drawEvolution(); drawOddsEvo();
+}
+function oddsMarketOptions(){
+  const ms = DB.matches.map(m=>({ id:m.id, label:'Partido: '+cName(m.teamA)+' vs '+cName(m.teamB) }));
+  const cs = DB.comps.map(c=>({ id:c.id, label:'Campeón: '+c.name }));
+  return ms.concat(cs).map(x=>`<option value="${x.id}">${esc(x.label)}</option>`).join('') || '<option value="">Sin mercados</option>';
+}
+function drawEvolution(){
+  const cid = $('evCountry') && $('evCountry').value; if (!cid) return;
+  const achs = DB.achievements.filter(a=>a.countryId===cid && (eraFilter==='all'||a.eraId===eraFilter)).sort((a,b)=>a.createdAt-b.createdAt);
+  let acc = 0; const pts = achs.map(a=>(acc+=a.points,a.pts=acc,a));
+  charts.evo = new Chart($('chEvo'), { type:'line',
+    data:{ labels: pts.map(a=>POINT_LABELS[a.type]?POINT_LABELS[a.type].split(' (')[0]+' · '+eraName(a.eraId):a.label||a.type),
+      datasets:[{ label:'Puntos acumulados', data: pts.map(a=>a.pts), borderColor:'#00e676', backgroundColor:'#00e67622', fill:true, tension:.3 }] },
+    options:{ plugins:{legend:{labels:{color:'#e9f6ef'}}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:9},maxRotation:40}}, y:{ticks:{color:'#8fa99a'}} } } });
+}
+function drawOddsEvo(){
+  const mid = $('oddsMarket') && $('oddsMarket').value; if (!mid) return;
+  const hist = DB.oddsHistory.filter(h=>h.targetId===mid).sort((a,b)=>a.at-b.at);
+  const labels = hist.map(h=>fmtDateTime(h.at));
+  const mk = (key,lbl,color) => ({ label:lbl, data:hist.map(h=>h.odds?h.odds[key]:null), borderColor:color, backgroundColor:color+'22', tension:.3, spanGaps:true });
+  const isMatch = !!byId(DB.matches, mid);
+  const ds = isMatch ? [mk('a','Gana A','#00e676'), mk('d','Empate','#ffd54f'), mk('b','Gana B','#4fc3f7')]
+                     : [mk('fav','Cuota favorito','#00e676')];
+  charts.odds = new Chart($('chOdds'), { type:'line', data:{ labels, datasets: ds },
+    options:{ plugins:{legend:{labels:{color:'#e9f6ef'}}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:9},maxRotation:40}}, y:{ticks:{color:'#8fa99a'}} } } });
+}
+/* =====================================================================
+   VISTA: TIENDA
+===================================================================== */
+function viewShop(){
+  const rewards = DB.rewards.filter(r=>r.active!==false).sort((a,b)=>a.cost-b.cost);
+  const myReds = DB.redemptions.filter(r=>r.uid===uid()).sort((a,b)=>b.createdAt-a.createdAt);
+  const st = { pendiente:'<span class="badge b-pend">Pendiente</span>', aprobada:'<span class="badge b-info">Aprobada</span>',
+               entregada:'<span class="badge b-gana">Entregada</span>', rechazada:'<span class="badge b-pier">Rechazada (monedas devueltas)</span>' };
+  $('view').innerHTML = `
+    <div class="card"><h3>🛍️ Recompensas disponibles</h3>
+      <div class="muted" style="margin-bottom:12px">Canjeá tus monedas por premios. Cada canje genera una solicitud que el administrador revisa.</div>
+      ${rewards.length ? rewards.map(r=>`<div class="list-item">
+        <div style="font-size:26px">🎁</div>
+        <div style="flex:1"><b>${esc(r.name)}</b><br><span class="muted">Cuesta ${coin(r.cost)}</span></div>
+        <button class="btn sm" ${me.coins<r.cost?'disabled':''} onclick="redeem('${r.id}')">Canjear</button>
+      </div>`).join('') : '<div class="muted">El administrador todavía no cargó recompensas.</div>'}
+    </div>
+    <div class="sec-title">📜 Historial de canjes</div>
+    <div class="card">
+      ${myReds.length ? myReds.map(r=>`<div class="list-item">
+        <div style="flex:1"><b>${esc(r.rewardName)}</b><br><span class="muted">${coin(r.cost)} · ${fmtDateTime(r.createdAt)}</span></div>
+        ${st[r.status]||r.status}</div>`).join('') : '<div class="muted">Todavía no hiciste canjes.</div>'}
+    </div>`;
+}
+async function redeem(rid){
+  const r = byId(DB.rewards, rid);
+  if (!r) return;
+  if ((me.coins||0) < r.cost) return toast('No tenés suficientes monedas', true);
+  openModal(`<h3>Confirmar canje</h3>
+    <p style="margin-bottom:8px">¿Canjear <b>${esc(r.name)}</b> por <b style="color:var(--green)">${coin(r.cost)}</b>?</p>
+    <p class="muted">Las monedas se descuentan ahora. Si el administrador rechaza la solicitud, se te devuelven.</p>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doRedeem('${r.id}')">Confirmar canje</button></div>`);
+}
+async function doRedeem(rid){
+  const r = byId(DB.rewards, rid);
+  try {
+    await db.runTransaction(async tx => {
+      const uref = db.collection('users').doc(uid());
+      const u = await tx.get(uref);
+      if (!u.exists || u.data().coins < r.cost) throw new Error('Monedas insuficientes');
+      tx.update(uref, { coins: u.data().coins - r.cost });
+      const red = db.collection('redemptions').doc();
+      tx.set(red, { uid: uid(), rewardId: rid, rewardName: r.name, cost: r.cost, status:'pendiente', createdAt: Date.now() });
+      tx.set(db.collection('notices').doc(), { kind:'canje', uid: uid(),
+        text: `${me.publicName} canjeó "${r.name}" (${r.cost} monedas)`,
+        author: me.publicName, createdAt: Date.now() });
+    });
+    toast('¡Solicitud de canje enviada! El administrador la va a revisar.');
+    closeModal();
+  } catch(err){ toast('No se pudo canjear: ' + (err.message||err), true); }
+}
+/* =====================================================================
+   VISTA: PERFIL
+===================================================================== */
+function viewProfile(){
+  const preds = myPreds().sort((a,b)=>b.createdAt-a.createdAt);
+  const reds = DB.redemptions.filter(r=>r.uid===uid()).sort((a,b)=>b.createdAt-a.createdAt);
+  $('view').innerHTML = `
+    <div class="card">
+      <div class="row" style="gap:16px">
+        ${me.photoURL ? `<img class="avatar" style="width:64px;height:64px" src="${me.photoURL}">`
+                      : `<div class="avatar def" style="width:64px;height:64px;font-size:26px">${esc((me.publicName||'?')[0].toUpperCase())}</div>`}
+        <div style="flex:1">
+          <h3 style="margin:0">${esc(me.publicName)}</h3>
+          <div class="muted">@${esc(me.username)} · ${esc(me.email)}</div>
+          <div class="muted">Miembro desde ${fmtDate(me.createdAt||Date.now())}</div>
+        </div>
+        <div class="stat" style="min-width:120px"><div class="v">${coin(me.coins||0)}</div><div class="l">MONEDAS</div></div>
+      </div>
+    </div>
+    <div class="sec-title">✏️ Editar perfil</div>
+    <div class="card" style="max-width:480px">
+      <label class="f">NOMBRE PÚBLICO</label><input id="pfName" value="${esc(me.publicName)}" maxlength="24">
+      <label class="f">IMAGEN DE PERFIL</label><input id="pfPhoto" type="file" accept="image/*">
+      <br><button class="btn" onclick="saveProfile()">Guardar cambios</button>
+    </div>
+    <div class="sec-title">🎯 Historial de pronósticos</div>
+    <div class="card"><div class="tbl-wrap"><table>
+      <tr><th>Fecha</th><th>Pronóstico</th><th>Elección</th><th>Cuota</th><th>Apuesta</th><th>Estado</th></tr>
+      ${preds.length ? preds.map(p=>`<tr><td class="muted">${fmtDate(p.createdAt)}</td><td>${predLabel(p)}</td>
+        <td>${esc(pickLabelOf(p))}</td><td>${p.odds}</td><td>${coin(p.stake)}</td><td>${predStatusBadge(p)}</td></tr>`).join('')
+        : '<tr><td colspan="6" class="muted">Sin pronósticos todavía.</td></tr>'}
+    </table></div></div>
+    <div class="sec-title">📜 Historial de canjes</div>
+    <div class="card">
+      ${reds.length ? reds.map(r=>`<div class="list-item"><div style="flex:1"><b>${esc(r.rewardName)}</b><br>
+        <span class="muted">${coin(r.cost)} · ${fmtDateTime(r.createdAt)}</span></div><span class="badge b-info">${esc(r.status)}</span></div>`).join('')
+        : '<div class="muted">Sin canjes todavía.</div>'}
+    </div>
+    <br><button class="btn danger" onclick="logout()">Cerrar sesión</button>`;
+}
+async function saveProfile(){
+  try {
+    const upd = { publicName: $('pfName').value.trim() || me.publicName };
+    if ($('pfPhoto').files[0]) upd.photoURL = await fileToDataUrl($('pfPhoto').files[0], 128, .72);
+    await db.collection('users').doc(uid()).update(upd);
+    toast('Perfil actualizado');
+  } catch(err){ toast('No se pudo guardar: ' + (err.message||err), true); }
+}
+
+/* =====================================================================
+   VISTA: PANEL DE ADMINISTRACIÓN (solo para la cuenta admin)
+===================================================================== */
+const ADMIN_TABS = [
+  ['eras','Eras'],['comps','Competiciones'],['matches','Partidos'],['countries','Países'],
+  ['ach','Logros y premios'],['shop','Tienda'],['reds','Canjes'],['notices','Avisos'],
+  ['users','Usuarios'],['invites','Invitaciones']
+];
+function viewAdmin(){
+  if (!isAdmin()){ $('view').innerHTML = '<div class="card muted">Sección exclusiva del administrador.</div>'; return; }
+  if (!viewAdmin.tab) viewAdmin.tab = 'eras';
+  const tabsHtml = `<div class="tabs" style="flex-wrap:wrap;margin-bottom:16px">
+    ${ADMIN_TABS.map(t=>`<button class="${viewAdmin.tab===t[0]?'on':''}" onclick="viewAdmin.tab='${t[0]}';renderView()" style="flex:none;padding:8px 12px">${t[1]}</button>`).join('')}
+  </div>`;
+  const f = { eras:adminEras, comps:adminComps, matches:adminMatches, countries:adminCountries,
+              ach:adminAch, shop:adminShop, reds:adminReds, notices:adminNotices,
+              users:adminUsers, invites:adminInvites }[viewAdmin.tab];
+  $('view').innerHTML = tabsHtml + f();
+}
+const eraOpts = sel => DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0))
+  .map(e=>`<option value="${e.id}" ${sel===e.id?'selected':''}>${esc(e.name)}</option>`).join('');
+const countryOpts = sel => ranking('all').map(c=>`<option value="${c.id}" ${sel===c.id?'selected':''}>${c.flag} ${esc(c.name)}</option>`).join('');
+const compOpts = (eraId, types, sel) => DB.comps.filter(c=>(!eraId||c.eraId===eraId)&&(!types||types.includes(c.type)))
+  .map(c=>`<option value="${c.id}" ${sel===c.id?'selected':''}>${esc(c.name)} (${esc(eraName(c.eraId))})</option>`).join('');
+/* ---------- ERAS ---------- */
+function adminEras(){
+  const eras = DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0));
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>➕ Nueva era</h3>
+    <label class="f">NOMBRE DE LA ERA</label><input id="eraName" placeholder="Ej: Era 2026">
+    <div class="row" style="margin-top:10px">
+      <label class="row" style="gap:6px;font-size:13.5px"><input type="checkbox" id="eraClosed" style="width:auto"> Es una era anterior que ya finalizó</label>
+    </div>
+    <div class="muted" style="margin:8px 0">Al crearla se cargan sus competiciones iniciales: ${DEFAULT_ERA_COMPS.join(', ')}. Después podés personalizarlas.</div>
+    <button class="btn" onclick="createEra()">Crear era</button>
+  </div>
+  <div class="sec-title">🗂️ Eras existentes</div>
+  ${eras.map(e=>{
+    const comps = DB.comps.filter(c=>c.eraId===e.id).length;
+    return `<div class="card" style="margin-bottom:10px">
+      <div class="row">
+        <b style="font-size:15px">${esc(e.name)}</b>
+        ${e.closed?'<span class="badge b-info">Finalizada</span>':'<span class="badge b-gana">Activa</span>'}
+        <span class="muted">${comps} competiciones</span>
+        <span class="spacer"></span>
+        <button class="btn sm ghost" onclick="renameEra('${e.id}','${esc(e.name).replace(/'/g,"\\'")}')">Renombrar</button>
+        <button class="btn sm ghost" onclick="toggleEraClosed('${e.id}',${!e.closed})">${e.closed?'Reactivar':'Marcar finalizada'}</button>
+        <button class="btn sm danger" onclick="deleteEra('${e.id}','${esc(e.name).replace(/'/g,"\\'")}')">Eliminar</button>
+      </div>
+    </div>`; }).join('') || '<div class="card muted">Todavía no hay eras. Creá la primera.</div>'}`;
+}
+async function createEra(){
+  const name = $('eraName').value.trim();
+  if (!name) return toast('Poné un nombre', true);
+  try {
+    const eraRef = db.collection('eras').doc();
+    const batch = db.batch();
+    batch.set(eraRef, { name, closed: $('eraClosed').checked, order: DB.eras.length, createdAt: Date.now() });
+    DEFAULT_ERA_COMPS.forEach((cn, i) => {
+      batch.set(db.collection('comps').doc(), { eraId: eraRef.id, name: cn,
+        type: defaultTypeFor(cn), kind: defaultTypeFor(cn)==='premio' ? 'balonoro' : '', order: i, status:'activo', champion:'' });
+    });
+    await batch.commit();
+    toast('Era creada con sus competiciones iniciales');
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+function renameEra(id, old){
+  openModal(`<h3>Renombrar era</h3><label class="f">NOMBRE</label><input id="rn" value="${esc(old)}">
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doRename('eras','${id}')">Guardar</button></div>`);
+}
+async function doRename(col, id){
+  const v = $('rn').value.trim(); if (!v) return;
+  await db.collection(col).doc(id).update({ name: v });
+  toast('Nombre actualizado'); closeModal();
+}
+async function toggleEraClosed(id, closed){ await db.collection('eras').doc(id).update({ closed }); }
+function deleteEra(id, name){
+  openModal(`<h3>Eliminar era</h3><p>¿Eliminar <b>${esc(name)}</b> y sus competiciones? Los partidos, logros y pronósticos de esa era quedarán como historial pero sin era asociada.</p>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn danger" onclick="doDeleteEra('${id}')">Eliminar</button></div>`);
+}
+async function doDeleteEra(id){
+  try {
+    const batch = db.batch();
+    DB.comps.filter(c=>c.eraId===id).forEach(c => batch.delete(db.collection('comps').doc(c.id)));
+    batch.delete(db.collection('eras').doc(id));
+    await batch.commit();
+    toast('Era eliminada'); closeModal();
+  } catch(err){ toast('Error: '+(err.message||err), true); }
+}
+/* ---------- COMPETICIONES ---------- */
+function adminComps(){
+  const comps = DB.comps.slice().sort((a,b)=>eraName(a.eraId).localeCompare(eraName(b.eraId)) || (a.order||0)-(b.order||0));
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>➕ Nueva competición</h3>
+    <label class="f">ERA</label><select id="cEra">${eraOpts()}</select>
+    <label class="f">NOMBRE</label><input id="cName" placeholder="Ej: Liga 5, Mundial 3, Copa...">
+    <label class="f">TIPO</label>
+    <select id="cType"><option value="liga">Liga (+25 al campeón)</option><option value="mundial">Mundial (+50)</option>
+      <option value="finalissima">Finalissima (+90)</option><option value="premio">Premio individual</option></select>
+    <div id="cKindWrap" class="hidden">
+      <label class="f">QUÉ PREMIO ES</label>
+      <select id="cKind"><option value="goleador">Mayor goleador (+10)</option><option value="saque">Mejor saque (+10)</option>
+        <option value="defensa">Mejor defensa (+10)</option><option value="balonoro">Balón de Oro (+20)</option></select>
+    </div>
+    <br><button class="btn" onclick="createComp()">Crear competición</button>
+  </div>
+  <div class="sec-title">🗂️ Competiciones</div>
+  ${comps.map(c=>`<div class="card" style="margin-bottom:10px">
+    <div class="row">
+      <b>${esc(c.name)}</b><span class="badge b-info">${COMP_TYPES[c.type]}${c.type==='premio'?' · '+(AWARD_KINDS[c.kind]||''):''}</span>
+      <span class="muted">${esc(eraName(c.eraId))}</span>
+      ${c.champion?`<span class="badge b-gana">Ganó: ${cFlag(c.champion)} ${esc(cName(c.champion))}</span>`:''}
+      <span class="spacer"></span>
+      <button class="btn sm ghost" onclick="renameComp('${c.id}')">Renombrar</button>
+      ${c.type!=='premio' ? `<button class="btn sm" onclick="settleComp('${c.id}')">Definir campeón</button>`
+                          : `<button class="btn sm" onclick="settleComp('${c.id}')">Definir ganador</button>`}
+      <button class="btn sm ghost" onclick="snapCompOdds('${c.id}')">Guardar cuotas</button>
+      <button class="btn sm danger" onclick="deleteComp('${c.id}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">Creá una era primero.</div>'}`;
+}
+function createComp(){
+  const eraId = $('cEra').value, name = $('cName').value.trim(), type = $('cType').value;
+  if (!eraId) return toast('Creá una era primero', true);
+  if (!name) return toast('Poné un nombre', true);
+  db.collection('comps').add({ eraId, name, type, kind: type==='premio' ? $('cKind').value : '',
+    order: DB.comps.length, status:'activo', champion:'' })
+    .then(()=>toast('Competición creada')).catch(e=>toast('Error: '+(e.message||e), true));
+}
+function renameComp(id){
+  const c = byId(DB.comps, id);
+  openModal(`<h3>Renombrar competición</h3><label class="f">NOMBRE</label><input id="rn" value="${esc(c.name)}">
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doRename('comps','${id}')">Guardar</button></div>`);
+}
+function settleComp(id){
+  const c = byId(DB.comps, id);
+  const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
+  openModal(`<h3>Definir ganador: ${esc(c.name)}</h3>
+    <label class="f">PAÍS GANADOR</label><select id="scC">${countryOpts()}</select>
+    ${preds.length?`<p class="muted" style="margin-top:10px">Se van a liquidar ${preds.length} pronósticos pendientes y cargar el logro (+${POINTS[c.type==='premio'?(c.kind||'balonoro'):c.type]} pts) al país.</p>`
+      :'<p class="muted" style="margin-top:10px">No hay pronósticos pendientes, se cargará el logro al país.</p>'}
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doSettleComp('${id}')">Confirmar</button></div>`);
+}
+async function doSettleComp(id){
+  const c = byId(DB.comps, id);
+  const champId = $('scC').value;
+  const type = c.type === 'premio' ? (c.kind || 'balonoro') : c.type;
+  try {
+    const batch = db.batch();
+    batch.update(db.collection('comps').doc(id), { champion: champId, status: 'cerrado' });
+    batch.set(db.collection('achievements').doc(), { eraId: c.eraId, countryId: champId, type,
+      points: POINTS[type], label: c.name, createdAt: Date.now() });
+    const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
+    const winByUser = {};
+    preds.forEach(p => {
+      batch.update(db.collection('predictions').doc(p.id), { status: p.pick === champId ? 'ganada' : 'perdida', settledAt: Date.now() });
+      if (p.pick === champId) winByUser[p.uid] = (winByUser[p.uid]||0) + Math.round(p.stake * p.odds);
+    });
+    Object.entries(winByUser).forEach(([u,w]) => {
+      const cur = DB.users.find(x=>x.id===u);
+      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
+    });
+    await batch.commit();
+    toast('Ganador definido, logro cargado y pronósticos liquidados');
+    closeModal();
+  } catch(err){ toast('Error: '+(err.message||err), true); }
+}
+async function snapCompOdds(id){
+  const c = byId(DB.comps, id);
+  const rk = ranking('all')[0];
+  const odds = rk ? { fav: championOddsMap()[rk.id] } : null;
+  await snapshotOdds(id, 'Cuotas ' + c.name, odds);
+  toast('Cuotas guardadas en el historial');
+}
+async function deleteComp(id){
+  if (!confirm('¿Eliminar esta competición?')) return;
+  await db.collection('comps').doc(id).delete();
+  toast('Competición eliminada');
+}
+/* ---------- PARTIDOS ---------- */
+function adminMatches(){
+  const ms = DB.matches.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>➕ Nuevo partido o amistoso</h3>
+    <label class="f">ERA</label><select id="mEra" onchange="updateCompOpts()">${eraOpts()}</select>
+    <label class="f">COMPETICIÓN (opcional)</label><select id="mComp"><option value="">Amistoso / sin competición</option>${compOpts((DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0))[0]||{}).id)}</select>
+    <div class="grid g2">
+      <div><label class="f">PAÍS A</label><select id="mA">${countryOpts()}</select></div>
+      <div><label class="f">PAÍS B</label><select id="mB">${countryOpts()}</select></div>
+    </div>
+    <label class="f">TIPO</label><select id="mKind"><option value="oficial">Partido oficial</option><option value="amistoso">Amistoso</option></select>
+    <label class="f">FECHA (opcional)</label><input id="mDate" type="date">
+    <br><button class="btn" onclick="createMatch()">Crear partido</button>
+  </div>
+  <div class="sec-title">⚽ Partidos</div>
+  ${ms.map(m=>{
+    const fin = m.status==='finalizado';
+    return `<div class="card" style="margin-bottom:10px">
+      <div class="row">
+        <span class="flag-big" style="font-size:22px">${cFlag(m.teamA)}</span><b>${esc(cName(m.teamA))}</b>
+        ${fin?`<b style="color:var(--green)">${m.scoreA} - ${m.scoreB}</b>`:'<span class="muted">vs</span>'}
+        <b>${esc(cName(m.teamB))}</b><span class="flag-big" style="font-size:22px">${cFlag(m.teamB)}</span>
+        <span class="badge b-info">${m.kind==='amistoso'?'Amistoso':'Oficial'}</span>
+        <span class="muted">${esc(eraName(m.eraId))}${m.date?' · '+fmtDate(m.date):''}</span>
+        <span class="spacer"></span>
+        ${fin?'<span class="badge b-gana">Finalizado</span>':`<button class="btn sm" onclick="finishMatch('${m.id}')">Cargar resultado</button>`}
+        <button class="btn sm danger" onclick="deleteMatch('${m.id}')">Eliminar</button>
+      </div>
+    </div>`;}).join('') || '<div class="card muted">Todavía no hay partidos.</div>'}`;
+}
+function updateCompOpts(){
+  const eraId = $('mEra') ? $('mEra').value : '';
+  if ($('mComp')) $('mComp').innerHTML = '<option value="">Amistoso / sin competición</option>' + compOpts(eraId);
+}
+async function createMatch(){
+  const eraId = $('mEra').value, teamA = $('mA').value, teamB = $('mB').value;
+  if (!eraId) return toast('Creá una era primero', true);
+  if (!teamA || !teamB) return toast('Necesitás al menos 2 países', true);
+  if (teamA === teamB) return toast('Elegí países distintos', true);
+  const odds = matchOdds(teamA, teamB);
+  try {
+    const ref = await db.collection('matches').add({
+      eraId, compId: $('mComp').value || '', teamA, teamB,
+      kind: $('mKind').value, date: $('mDate').value ? new Date($('mDate').value+'T12:00:00').getTime() : 0,
+      status:'programado', scoreA:0, scoreB:0, odds, createdAt: Date.now()
+    });
+    await snapshotOdds(ref.id, 'Cuotas iniciales', odds);
+    toast('Partido creado con sus cuotas');
+  } catch(err){ toast('Error: '+(err.message||err), true); }
+}
+function finishMatch(id){
+  const m = byId(DB.matches, id);
+  const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
+  openModal(`<h3>Resultado: ${esc(cName(m.teamA))} vs ${esc(cName(m.teamB))}</h3>
+    <div class="grid g2">
+      <div><label class="f">GOLES ${esc(cName(m.teamA)).toUpperCase()}</label><input id="fsA" type="number" min="0" value="0"></div>
+      <div><label class="f">GOLES ${esc(cName(m.teamB)).toUpperCase()}</label><input id="fsB" type="number" min="0" value="0"></div>
+    </div>
+    ${preds.length?`<p class="muted" style="margin-top:10px">Se liquidan ${preds.length} pronósticos pendientes automáticamente.</p>`:''}
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doFinishMatch('${id}')">Finalizar partido</button></div>`);
+}
+async function doFinishMatch(id){
+  const m = byId(DB.matches, id);
+  const sA = Math.max(0, Math.floor(+$('fsA').value||0)), sB = Math.max(0, Math.floor(+$('fsB').value||0));
+  const result = sA > sB ? 'A' : sA < sB ? 'B' : 'D';
+  try {
+    const batch = db.batch();
+    batch.update(db.collection('matches').doc(id), { status:'finalizado', scoreA:sA, scoreB:sB });
+    const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
+    const winByUser = {};
+    preds.forEach(p => {
+      batch.update(db.collection('predictions').doc(p.id), { status: p.pick === result ? 'ganada' : 'perdida', settledAt: Date.now() });
+      if (p.pick === result) winByUser[p.uid] = (winByUser[p.uid]||0) + Math.round(p.stake * p.odds);
+    });
+    Object.entries(winByUser).forEach(([u,w]) => {
+      const cur = DB.users.find(x=>x.id===u);
+      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
+    });
+    await batch.commit();
+    toast('Resultado cargado y pronósticos liquidados');
+    closeModal();
+  } catch(err){ toast('Error: '+(err.message||err), true); }
+}
+async function deleteMatch(id){
+  if (!confirm('¿Eliminar este partido? Los pronósticos asociados quedarán sin mercado.')) return;
+  await db.collection('matches').doc(id).delete();
+}
+
+/* ---------- PAÍSES ---------- */
+function adminCountries(){
+  const rk = ranking('all');
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>➕ Nuevo país</h3>
+    <label class="f">NOMBRE</label><input id="coName" placeholder="Ej: Argentina">
+    <label class="f">BANDERA (emoji)</label><input id="coFlag" placeholder="Ej: 🇦🇷" maxlength="8">
+    <br><button class="btn" onclick="createCountry()">Crear país</button>
+  </div>
+  <div class="sec-title">🌍 Países (puntos: logros + ajuste manual)</div>
+  ${rk.map(c=>`<div class="card" style="margin-bottom:10px">
+    <div class="row">
+      <span class="flag-big" style="font-size:22px">${c.flag||'🏳️'}</span>
+      <b>${esc(c.name)}</b>
+      <span class="badge b-gana">${c.pts} pts</span>
+      <span class="muted">Ajuste manual: ${c.manualPoints||0}</span>
+      <span class="spacer"></span>
+      <button class="btn sm ghost" onclick="editCountry('${c.id}')">Editar</button>
+      <button class="btn sm danger" onclick="deleteCountry('${c.id}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">Todavía no hay países.</div>'}`;
+}
+async function createCountry(){
+  const name = $('coName').value.trim(), flag = $('coFlag').value.trim() || '🏳️';
+  if (!name) return toast('Poné un nombre', true);
+  await db.collection('countries').add({ name, flag, manualPoints: 0, createdAt: Date.now() });
+  toast('País creado');
+}
+function editCountry(id){
+  const c = byId(DB.countries, id);
+  openModal(`<h3>Editar país</h3>
+    <label class="f">NOMBRE</label><input id="ecName" value="${esc(c.name)}">
+    <label class="f">BANDERA (emoji)</label><input id="ecFlag" value="${esc(c.flag||'')}" maxlength="8">
+    <label class="f">AJUSTE MANUAL DE PUNTOS (positivo o negativo)</label><input id="ecPts" type="number" value="${c.manualPoints||0}">
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doEditCountry('${id}')">Guardar</button></div>`);
+}
+async function doEditCountry(id){
+  await db.collection('countries').doc(id).update({
+    name: $('ecName').value.trim() || 'País', flag: $('ecFlag').value.trim() || '🏳️',
+    manualPoints: Math.floor(+$('ecPts').value||0)
+  });
+  toast('País actualizado (el ranking se recalcula solo)'); closeModal();
+}
+async function deleteCountry(id){
+  if (!confirm('¿Eliminar este país?')) return;
+  await db.collection('countries').doc(id).delete();
+}
+/* ---------- LOGROS Y PREMIOS ---------- */
+function adminAch(){
+  const achs = DB.achievements.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>➕ Registrar logro manual</h3>
+    <div class="muted" style="margin-bottom:8px">Para campeones de liga/mundial/finalissima y premios usá el botón "Definir campeón/ganador" en Competiciones: carga el logro y liquida pronósticos solo. Acá podés registrar descensos y otros logros puntuales.</div>
+    <label class="f">ERA</label><select id="aEra">${eraOpts()}</select>
+    <label class="f">PAÍS</label><select id="aC">${countryOpts()}</select>
+    <label class="f">LOGRO</label>
+    <select id="aType">${Object.entries(POINTS).map(([k,v])=>`<option value="${k}">${POINT_LABELS[k]}</option>`).join('')}</select>
+    <br><button class="btn" onclick="addAchievement()">Registrar logro</button>
+  </div>
+  <div class="sec-title">📜 Logros registrados</div>
+  ${achs.map(a=>`<div class="card" style="margin-bottom:8px">
+    <div class="row">
+      <span style="font-size:20px">${cFlag(a.countryId)}</span><b>${esc(cName(a.countryId))}</b>
+      <span class="badge ${a.points>=0?'b-gana':'b-pier'}">${esc(a.label||POINT_LABELS[a.type]||a.type)} (${a.points>0?'+':''}${a.points})</span>
+      <span class="muted">${esc(eraName(a.eraId))} · ${fmtDate(a.createdAt)}</span>
+      <span class="spacer"></span>
+      <button class="btn sm danger" onclick="delAch('${a.id}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">Todavía no hay logros.</div>'}`;
+}
+async function addAchievement(){
+  const eraId = $('aEra').value, countryId = $('aC').value, type = $('aType').value;
+  if (!eraId || !countryId) return toast('Necesitás una era y un país', true);
+  await db.collection('achievements').add({ eraId, countryId, type, points: POINTS[type],
+    label: POINT_LABELS[type], createdAt: Date.now() });
+  toast('Logro registrado (ranking y cuotas se recalculan solos)');
+}
+async function delAch(id){
+  if (!confirm('¿Eliminar este logro? El ranking se recalcula.')) return;
+  await db.collection('achievements').doc(id).delete();
+}
+/* ---------- TIENDA ---------- */
+function adminShop(){
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>➕ Nueva recompensa</h3>
+    <label class="f">NOMBRE DEL PREMIO</label><input id="rName" placeholder="Ej: Alfajor, Gaseosa, Chewy...">
+    <label class="f">COSTE EN MONEDAS</label><input id="rCost" type="number" min="1" value="100">
+    <br><button class="btn" onclick="createReward()">Crear recompensa</button>
+  </div>
+  <div class="sec-title">🛍️ Recompensas</div>
+  ${DB.rewards.slice().sort((a,b)=>a.cost-b.cost).map(r=>`<div class="card" style="margin-bottom:8px">
+    <div class="row">
+      <span style="font-size:20px">🎁</span><b>${esc(r.name)}</b>
+      <span class="badge b-gana">${coin(r.cost)}</span>
+      ${r.active===false?'<span class="badge b-pier">Desactivada</span>':'<span class="badge b-info">Activa</span>'}
+      <span class="spacer"></span>
+      <button class="btn sm ghost" onclick="toggleReward('${r.id}',${r.active===false})">${r.active===false?'Activar':'Desactivar'}</button>
+      <button class="btn sm danger" onclick="deleteReward('${r.id}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">Todavía no hay recompensas.</div>'}`;
+}
+async function createReward(){
+  const name = $('rName').value.trim(), cost = Math.floor(+$('rCost').value||0);
+  if (!name || cost < 1) return toast('Completá nombre y coste', true);
+  await db.collection('rewards').add({ name, cost, active: true, createdAt: Date.now() });
+  toast('Recompensa creada');
+}
+async function toggleReward(id, active){ await db.collection('rewards').doc(id).update({ active }); }
+async function deleteReward(id){ if (!confirm('¿Eliminar esta recompensa?')) return; await db.collection('rewards').doc(id).delete(); }
+/* ---------- CANJES ---------- */
+function adminReds(){
+  const reds = DB.redemptions.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  // byU global
+  return `
+  <div class="sec-title" style="margin-top:0">📥 Solicitudes de canje</div>
+  ${reds.map(r=>`<div class="card" style="margin-bottom:8px">
+    <div class="row">
+      <div style="flex:1"><b>${esc(byU(r.uid))}</b> pide <b>${esc(r.rewardName)}</b> por ${coin(r.cost)}
+        <br><span class="muted">${fmtDateTime(r.createdAt)}</span></div>
+      ${r.status==='pendiente' ? `<span class="badge b-pend">Pendiente</span>
+        <button class="btn sm" onclick="approveRed('${r.id}')">Marcar entregado</button>
+        <button class="btn sm danger" onclick="rejectRed('${r.id}')">Rechazar y devolver</button>`
+      : r.status==='entregada' ? '<span class="badge b-gana">Entregado</span>'
+      : r.status==='rechazada' ? '<span class="badge b-pier">Rechazado</span>'
+      : `<span class="badge b-info">${esc(r.status)}</span> <button class="btn sm" onclick="approveRed('${r.id}')">Marcar entregado</button>`}
+    </div>
+  </div>`).join('') || '<div class="card muted">No hay solicitudes.</div>'}`;
+}
+async function approveRed(id){
+  await db.collection('redemptions').doc(id).update({ status:'entregada', updatedAt: Date.now() });
+  toast('Canje marcado como entregado');
+}
+const byU = u => (byId(DB.users,u)||{}).publicName || 'Usuario';
+async function rejectRed(id){
+  const r = byId(DB.redemptions, id);
+  if (!confirm(`¿Rechazar el canje de ${r.rewardName} y devolver ${r.cost} monedas a ${byU(r.uid)}?`)) return;
+  try {
+    const batch = db.batch();
+    batch.update(db.collection('redemptions').doc(id), { status:'rechazada', updatedAt: Date.now() });
+    const cur = DB.users.find(x=>x.id===r.uid);
+    if (cur) batch.update(db.collection('users').doc(r.uid), { coins: (cur.coins||0) + r.cost });
+    await batch.commit();
+    toast('Canje rechazado y monedas devueltas');
+  } catch(err){ toast('Error: '+(err.message||err), true); }
+}
+/* ---------- AVISOS ---------- */
+function adminNotices(){
+  const ns = DB.notices.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>📣 Publicar aviso global</h3>
+    <textarea id="nText" placeholder="Texto del aviso para todos los participantes..."></textarea>
+    <br><button class="btn" onclick="publishNotice()">Publicar aviso</button>
+  </div>
+  <div class="sec-title">📜 Avisos publicados</div>
+  ${ns.map(n=>`<div class="notice ${n.kind==='canje'?'canje':''}">
+    <div style="font-weight:700">${n.kind==='canje'?'🎁 ':''}${esc(n.text)}</div>
+    <div class="n-date">${fmtDateTime(n.createdAt)} · ${esc(n.author||'')}</div>
+    <button class="btn sm danger" style="margin-top:6px" onclick="delNotice('${n.id}')">Eliminar</button>
+  </div>`).join('') || '<div class="muted">Sin avisos.</div>'}`;
+}
+async function publishNotice(){
+  const text = $('nText').value.trim();
+  if (!text) return toast('Escribí el aviso', true);
+  await db.collection('notices').add({ kind:'admin', text, author: me.publicName, createdAt: Date.now() });
+  toast('Aviso publicado');
+}
+async function delNotice(id){ await db.collection('notices').doc(id).delete(); }
+/* ---------- USUARIOS ---------- */
+function adminUsers(){
+  const us = DB.users.slice().sort((a,b)=>(b.coins||0)-(a.coins||0));
+  return `
+  <div class="sec-title" style="margin-top:0">👥 Usuarios (${us.length})</div>
+  ${us.map(u=>{
+    const ps = DB.predictions.filter(p=>p.uid===u.id);
+    return `<div class="card" style="margin-bottom:8px">
+      <div class="row">
+        ${u.photoURL?`<img class="avatar" src="${u.photoURL}">`:`<div class="avatar def">${esc((u.publicName||'?')[0].toUpperCase())}</div>`}
+        <div style="flex:1"><b>${esc(u.publicName)}</b> ${u.isAdmin?'<span class="badge b-gana">ADMIN</span>':''}
+          <br><span class="muted">@${esc(u.username)} · ${esc(u.email)} · ${ps.length} pronósticos · ${ps.filter(p=>p.status==='ganada').length} aciertos</span></div>
+        <span class="badge b-gana">${coin(u.coins||0)}</span>
+        <button class="btn sm ghost" onclick="adjustCoins('${u.id}',${u.coins||0})">Monedas</button>
+      </div>
+    </div>`;}).join('')}`;
+}
+function adjustCoins(id, cur){
+  openModal(`<h3>Ajustar monedas</h3><label class="f">SALDO ACTUAL: ${coin(cur)}</label>
+    <label class="f">NUEVO SALDO</label><input id="nc" type="number" value="${cur}">
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doAdjustCoins('${id}')">Guardar</button></div>`);
+}
+async function doAdjustCoins(id){
+  const v = Math.max(0, Math.floor(+$('nc').value||0));
+  await db.collection('users').doc(id).update({ coins: v });
+  toast('Monedas actualizadas'); closeModal();
+}
+/* ---------- INVITACIONES ---------- */
+function genCode(){ const A='ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s=''; for(let i=0;i<8;i++) s+=A[Math.floor(Math.random()*A.length)]; return s; }
+function adminInvites(){
+  const inv = DB.invites.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  const base = location.origin + location.pathname;
+  // byU global
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>🔗 Nueva invitación</h3>
+    <div class="muted" style="margin-bottom:10px">Generá un código y compartilo (o el enlace directo). Cada código se usa una sola vez: sin invitación nadie puede registrarse.</div>
+    <button class="btn" onclick="createInvite()">Generar código de invitación</button>
+  </div>
+  <div class="sec-title">🎟️ Invitaciones</div>
+  ${inv.map(i=>`<div class="card" style="margin-bottom:8px">
+    <div class="row">
+      <b style="letter-spacing:2px;color:var(--green)">${esc(i.id)}</b>
+      ${i.usedBy?`<span class="badge b-pier">Usada por ${esc(byU(i.usedBy))}</span>`:'<span class="badge b-gana">Disponible</span>'}
+      <span class="muted">${fmtDateTime(i.createdAt)}</span>
+      <span class="spacer"></span>
+      ${!i.usedBy?`<button class="btn sm ghost" onclick="copyInvite('${esc(i.id)}')">Copiar enlace</button>`:''}
+      ${!i.usedBy?`<button class="btn sm danger" onclick="delInvite('${esc(i.id)}')">Eliminar</button>`:''}
+    </div>
+    ${!i.usedBy?`<div class="muted" style="margin-top:8px;word-break:break-all">${esc(base)}?invite=${esc(i.id)}</div>`:''}
+  </div>`).join('') || '<div class="card muted">Todavía no generaste invitaciones.</div>'}`;
+}
+async function createInvite(){
+  const code = genCode();
+  await db.collection('invites').doc(code).set({ createdBy: uid(), createdAt: Date.now(), usedBy: null });
+  toast('Invitación creada: ' + code);
+}
+function copyInvite(code){
+  const link = location.origin + location.pathname + '?invite=' + code;
+  if (navigator.clipboard) navigator.clipboard.writeText(link).then(()=>toast('Enlace copiado')).catch(()=>prompt('Copiá el enlace:', link));
+  else prompt('Copiá el enlace:', link);
+}
+async function delInvite(code){ if (!confirm('¿Eliminar esta invitación?')) return; await db.collection('invites').doc(code).delete(); }
+
+/* =====================================================================
+   ARRANCAR
+===================================================================== */
+window.addEventListener('DOMContentLoaded', init);
+</script>
+
+<!--
+  ============ SERVICE WORKER (guardalo como sw.js junto a este archivo) ============
+const CACHE = 'pingbet-v1';
+const ASSETS = ['./', './index.html'];
+self.addEventListener('install', e => {
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', e => e.waitUntil(clients.claim()));
+self.addEventListener('fetch', e => {
+  const url = new URL(e.request.url);
+  if (url.origin.includes('googleapis.com') || url.origin.includes('gstatic.com')) return; // Firebase siempre online
+  e.respondWith(
+    caches.match(e.request).then(hit => hit ||
+      fetch(e.request).then(res => {
+        const copy = res.clone();
+        caches.open(CACHE).then(c => c.put(e.request, copy));
+        return res;
+      }).catch(() => caches.match('./index.html')))
+  );
+});
+  ============ FIN SERVICE WORKER ============
+-->
+</body>
+</html>
