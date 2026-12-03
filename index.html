@@ -1102,9 +1102,12 @@ async function cleanDuplicates(){
     const k = [a.eraId, a.countryId, a.type, a.label||''].join('|');
     if (seenA[k]) del.push(['achievements', a.id]); else seenA[k] = 1;
   });
+  // logros de eras que ya no existen (siguen sumando puntos aunque no se vean)
+  const inDel = new Set(del.map(d=>d[1]));
+  DB.achievements.forEach(a=>{ if (!byId(DB.eras,a.eraId) && !inDel.has(a.id)) del.push(['achievements', a.id]); });
   const nAch = del.length - nComps;
   if (!del.length) return toast('No encontré duplicados 👍');
-  if (!confirm(`Encontré ${nComps} competiciones y ${nAch} logros duplicados. Se borra el repetido y se conserva uno de cada uno. ¿Seguir?`)) return;
+  if (!confirm(`Encontré ${nComps} competiciones duplicadas y ${nAch} logros duplicados o de eras eliminadas. Se borra el repetido y se conserva uno de cada uno. ¿Seguir?`)) return;
   try {
     for (let i = 0; i < del.length; i += 400){
       const batch = db.batch();
@@ -1375,7 +1378,15 @@ async function deleteCountry(id){
 }
 /* ---------- LOGROS Y PREMIOS ---------- */
 function adminAch(){
-  const achs = DB.achievements.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  const fc = adminAch.country || '';
+  const achs = DB.achievements.filter(a=>!fc || a.countryId===fc)
+    .sort((a,b)=>eraOrder(a.eraId)-eraOrder(b.eraId) || cName(a.countryId).localeCompare(cName(b.countryId)) || (a.createdAt||0)-(b.createdAt||0));
+  const eraSub = (list, eid) => { const s = list.filter(x=>x.eraId===eid).reduce((t,x)=>t+(x.points||0),0); return (s>0?'+':'')+s; };
+  const seenK = {}, dupIds = new Set();
+  DB.achievements.slice().sort((a,b)=>(a.createdAt||0)-(b.createdAt||0)).forEach(a=>{
+    const k = [a.eraId, a.countryId, a.type, a.label||''].join('|');
+    if (seenK[k]) dupIds.add(a.id); else seenK[k] = 1;
+  });
   return `
   <div class="card" style="max-width:560px">
     <h3>➕ Registrar logro manual</h3>
@@ -1386,12 +1397,23 @@ function adminAch(){
     <select id="aType">${Object.entries(POINTS).map(([k,v])=>`<option value="${k}">${POINT_LABELS[k]}</option>`).join('')}</select>
     <br><button class="btn" onclick="addAchievement()">Registrar logro</button>
   </div>
-  <div class="sec-title">📜 Logros registrados</div>
-  ${achs.map(a=>`<div class="card" style="margin-bottom:8px">
+  <div class="sec-title">🧮 Resumen de puntos por país</div>
+  <div class="tbl-wrap"><table>
+    <tr><th>País</th><th>Suma de logros</th><th>Ajuste manual</th><th>Total</th></tr>
+    ${ranking('all').map(c=>{
+      const al = DB.achievements.filter(a=>a.countryId===c.id).reduce((s,a)=>s+(a.points||0),0);
+      return `<tr><td>${c.flag||''} ${esc(c.name)}</td><td>${al}</td><td>${c.manualPoints||0}</td><td><b style="color:var(--green)">${c.pts}</b></td></tr>`;
+    }).join('') || '<tr><td colspan="4" class="muted">Todavía no hay países.</td></tr>'}
+  </table></div>
+  <label class="f" style="margin-top:14px">VER SOLO UN PAÍS</label>
+  <select onchange="adminAch.country=this.value;renderView()" style="max-width:300px"><option value="">Todos los países</option>${countryOpts(fc)}</select>
+  <div class="sec-title">📜 Logros registrados (por era, en el orden de las eras)</div>
+  ${achs.map((a,ix)=>`${(ix===0||achs[ix-1].eraId!==a.eraId)?`<div style="margin:16px 0 8px;font-weight:800;color:var(--green)">${esc(eraName(a.eraId))} · subtotal ${eraSub(achs,a.eraId)} pts</div>`:''}<div class="card" style="margin-bottom:8px">
     <div class="row">
       <span style="font-size:20px">${cFlag(a.countryId)}</span><b>${esc(cName(a.countryId))}</b>
       <span class="badge ${a.points>=0?'b-gana':'b-pier'}">${esc(a.label||POINT_LABELS[a.type]||a.type)} (${a.points>0?'+':''}${a.points})</span>
       <span class="muted">${esc(eraName(a.eraId))} · ${fmtDate(a.createdAt)}</span>
+      ${dupIds.has(a.id)?'<span class="badge b-pier">Duplicado</span>':''}${byId(DB.eras,a.eraId)?'':'<span class="badge b-pend">Era eliminada</span>'}
       <span class="spacer"></span>
       <button class="btn sm danger" onclick="delAch('${a.id}')">Eliminar</button>
     </div>
