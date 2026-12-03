@@ -1,4 +1,5 @@
 
+
 <!DOCTYPE html>
 <!--
   PING BET - App de pronósticos deportivos con moneda virtual
@@ -316,17 +317,20 @@ function ranking(era){
 }
 const ratingOf = id => 100 + Math.max(0, countryPoints(id, 'all'));
 function matchOdds(idA, idB){
+  // Sin empate: siempre hay ganador (se juega por puntos)
   const ra = ratingOf(idA), rb = ratingOf(idB);
   const expA = 1 / (1 + Math.pow(10, -(ra - rb) / 400));
-  const pDraw = 0.26;
-  const pA = expA * (1 - pDraw), pB = (1 - expA) * (1 - pDraw);
   // margen más alto: el favorito paga poco y el outsider bastante, pero sin romperse
   const cl = (o) => Math.min(12, Math.max(1.08, o));
   return {
-    a: Math.round(cl((1/pA) * 0.82) * 100) / 100,
-    d: Math.round(cl((1/pDraw) * 0.82) * 100) / 100,
-    b: Math.round(cl((1/pB) * 0.82) * 100) / 100
+    a: Math.round(cl((1/expA) * 0.85) * 100) / 100,
+    b: Math.round(cl((1/(1-expA)) * 0.85) * 100) / 100
   };
+}
+/* Cuota del resultado exacto: depende de a cuántos puntos se juega el partido */
+function exactOdds(toPoints){
+  const n = Math.max(1, Math.floor(toPoints||30));
+  return Math.round(Math.min(50, Math.max(4, (2*(n+1)) * 0.7)) * 100) / 100;
 }
 function championOddsMap(type){
   // Cuotas por posición en el ranking y por tipo de título:
@@ -580,6 +584,7 @@ function predStatusBadge(p){
   const m = { pendiente:'<span class="badge b-pend">Pendiente</span>',
               ganada:'<span class="badge b-gana">Ganada</span>',
               perdida:'<span class="badge b-pier">Perdida</span>',
+              cerca:'<span class="badge b-info">Casi (pago parcial)</span>',
               anulada:'<span class="badge b-info">Anulada</span>' };
   return m[p.status] || p.status;
 }
@@ -599,7 +604,9 @@ function predLabel(p){
 }
 function pickLabelOf(p){
   if (p.targetType === 'match') return p.pick === 'A' ? 'Gana ' + cName(byId(DB.matches,p.targetId)?.teamA)
-    : p.pick === 'B' ? 'Gana ' + cName(byId(DB.matches,p.targetId)?.teamB) : 'Empate';
+    : p.pick === 'B' ? 'Gana ' + cName(byId(DB.matches,p.targetId)?.teamB)
+    : p.pick === 'E' ? 'Exacto ' + (p.pickA||0) + '-' + (p.pickB||0)
+    : 'Empate';
   return p.pickLabel || '?';
 }
 
@@ -675,8 +682,10 @@ function predictMatches(){
     const odds = m.odds || matchOdds(m.teamA, m.teamB);
     const locked = !fin && eraClosed(m.eraId);
     const mine = myByMatch[m.id] || [];
+    const toPts = m.toPoints || 30;
     return `<div class="match-card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:8px"><span class="badge b-info">${m.kind==='amistoso'?'Amistoso':'Oficial'}</span>
+        <span class="badge b-gana">A ${toPts} puntos · sin empate</span>
         <span class="muted" style="font-size:12px">${esc(eraName(m.eraId))}${m.compId?' · '+esc((byId(DB.comps,m.compId)||{}).name||''):''} · ${m.date?fmtDate(m.date):''}</span>
         <span class="spacer"></span>${fin?`<b style="font-size:16px">${m.scoreA} - ${m.scoreB}</b>`:'<span class="badge b-pend">Programado</span>'}</div>
       ${m.title ? `<div style="font-weight:800;color:var(--green);margin:-2px 0 8px">🏅 ${esc(m.title)}</div>` : ''}
@@ -686,11 +695,11 @@ function predictMatches(){
         <div class="team"><span class="fl">${cFlag(m.teamB)}</span>${esc(cName(m.teamB))}</div>
       </div>
       ${fin || locked ? `<div class="muted" style="text-align:center">${fin ? 'Partido finalizado' : 'Era finalizada: apuestas cerradas'}</div>`
-      : `<div class="odds-row">
+      : `<div class="odds-row" style="grid-template-columns:1fr 1fr">
           <button class="odds-btn" onclick="betMatch('${m.id}','A')"><div class="t">GANA ${esc(cName(m.teamA)).toUpperCase()}</div><div class="o">${odds.a}</div></button>
-          <button class="odds-btn" onclick="betMatch('${m.id}','D')"><div class="t">EMPATE</div><div class="o">${odds.d}</div></button>
           <button class="odds-btn" onclick="betMatch('${m.id}','B')"><div class="t">GANA ${esc(cName(m.teamB)).toUpperCase()}</div><div class="o">${odds.b}</div></button>
-        </div>`}
+        </div>
+        <div style="margin-top:8px"><button class="btn sm ghost" onclick="exactBetModal('${m.id}')">🎯 Apostar resultado exacto (x${exactOdds(toPts)}) · si estás a 1 punto, pagan menos de la mitad</button></div>`}
       ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(pickLabelOf(p))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
       ${mine.some(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000) ? `<div style="margin-top:8px">${mine.filter(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000).map(p=>`<button class="btn sm danger" onclick="cancelBet('${p.id}')">✖ Cancelar (${coin(p.stake)})</button>`).join(' ')}</div>`:''}
     </div>`;
@@ -698,10 +707,49 @@ function predictMatches(){
 }
 function betMatch(matchId, pick){
   const m = byId(DB.matches, matchId);
-  const odds = (m.odds || matchOdds(m.teamA, m.teamB))[pick === 'A' ? 'a' : pick === 'D' ? 'd' : 'b'];
-  const label = pick === 'A' ? 'Gana ' + cName(m.teamA) : pick === 'B' ? 'Gana ' + cName(m.teamB) : 'Empate';
+  const odds = (m.odds || matchOdds(m.teamA, m.teamB))[pick === 'A' ? 'a' : 'b'];
+  const label = pick === 'A' ? 'Gana ' + cName(m.teamA) : 'Gana ' + cName(m.teamB);
   betModal({ targetType:'match', targetId:m.id, pick, pickLabel:label, odds,
     title:`${m.title ? esc(m.title) + ': ' : ''}${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}` });
+}
+/* Apuesta al resultado exacto (solo partidos) */
+function exactBetModal(matchId){
+  const m = byId(DB.matches, matchId);
+  const toPts = m.toPoints || 30;
+  openModal(`<h3>Resultado exacto</h3>
+    <div class="card" style="box-shadow:none;margin-bottom:14px">
+      <b>${m.title ? esc(m.title) + ': ' : ''}${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}</b><br>
+      <span class="muted">Se juega a <b style="color:var(--text)">${toPts} puntos</b>. Cuota exacto: <b style="color:var(--green)">x${exactOdds(toPts)}</b>.
+      Si le pegás al ganador pero tu resultado queda a 1 punto del real (arriba o abajo), se paga <b style="color:var(--gold)">menos de la mitad</b> (40% de la apuesta total).</span>
+    </div>
+    <div class="grid g2">
+      <div><label class="f">PUNTOS ${esc(cName(m.teamA)).toUpperCase()}</label><input id="exA" type="number" min="0" max="${toPts}" value="0"></div>
+      <div><label class="f">PUNTOS ${esc(cName(m.teamB)).toUpperCase()}</label><input id="exB" type="number" min="0" max="${toPts}" value="0"></div>
+    </div>
+    <div class="muted" style="margin-top:8px" id="exInfo"></div>
+    <label class="f">MONEDAS A APOSTAR</label><input id="betStake" type="number" min="1" step="1" value="20">
+    <div class="muted" style="margin-top:8px">Ganancia potencial exacto: <b id="betPot" style="color:var(--green)"></b> · Tenés ${coin(me.coins)}</div>
+    <div class="actions">
+      <button class="btn ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn" id="exGo">Apostar exacto</button>
+    </div>`);
+  const upd = () => {
+    const a = Math.max(0, Math.min(toPts, Math.floor(+$('exA').value||0)));
+    const b = Math.max(0, Math.min(toPts, Math.floor(+$('exB').value||0)));
+    const s = Math.max(0, Math.floor(+$('betStake').value||0));
+    if (a === b) $('exInfo').textContent = '⚠️ No puede ser empate: se juega por puntos, tiene que haber un ganador.';
+    else $('exInfo').textContent = `Tu pronóstico: ${a} - ${b}`;
+    $('betPot').textContent = '🪙 ' + Math.round(s * exactOdds(toPts)).toLocaleString('es-AR');
+  };
+  ['exA','exB','betStake'].forEach(x => $(x).addEventListener('input', upd)); upd();
+  $('exGo').addEventListener('click', () => {
+    const a = Math.max(0, Math.min(toPts, Math.floor(+$('exA').value||0)));
+    const b = Math.max(0, Math.min(toPts, Math.floor(+$('exB').value||0)));
+    if (a === b) return toast('No puede ser empate: tiene que haber un ganador', true);
+    betModal({ targetType:'match', targetId:m.id, pick:'E', pickLabel:`Exacto ${a}-${b}`, pickA:a, pickB:b,
+      odds: exactOdds(toPts),
+      title:`${m.title ? esc(m.title) + ': ' : ''}${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}` });
+  });
 }
 /* Cancelar una apuesta pendiente (solo durante las primeras 24 horas) */
 async function cancelBet(id){
@@ -814,6 +862,7 @@ async function placeBet(bet){
                         : (byId(DB.comps,bet.targetId)||{}).eraId||eraFilter,
         targetType: bet.targetType, targetId: bet.targetId, pick: bet.pick,
         pickLabel: bet.pickLabel, odds: bet.odds, stake,
+        ...(bet.pickA != null ? { pickA: bet.pickA, pickB: bet.pickB } : {}),
         status: 'pendiente', createdAt: Date.now()
       });
     });
@@ -1316,6 +1365,7 @@ function adminMatches(){
       <div><label class="f">PAÍS B</label><select id="mB">${countryOpts()}</select></div>
     </div>
     <label class="f">TIPO</label><select id="mKind"><option value="oficial">Partido oficial</option><option value="amistoso">Amistoso</option></select>
+    <label class="f">¿A CUÁNTOS PUNTOS SE JUEGA? (sin empate; el que llega primero gana)</label><input id="mToPoints" type="number" min="1" value="30">
     <label class="f">TÍTULO DEL PARTIDO (opcional, ej: "Final del torneo de amigos")</label><input id="mTitle" maxlength="40" placeholder="Sin título = aparece solo con los países">
     <label class="f">FECHA (opcional)</label><input id="mDate" type="date">
     <br><button class="btn" onclick="createMatch()">Crear partido</button>
@@ -1330,6 +1380,7 @@ function adminMatches(){
         ${fin?`<b style="color:var(--green)">${m.scoreA} - ${m.scoreB}</b>`:'<span class="muted">vs</span>'}
         <b>${esc(cName(m.teamB))}</b><span class="flag-big" style="font-size:22px">${cFlag(m.teamB)}</span>
         <span class="badge b-info">${m.kind==='amistoso'?'Amistoso':'Oficial'}</span>
+        <span class="badge b-gana">A ${m.toPoints||30} pts</span>
         <span class="muted">${esc(eraName(m.eraId))}${m.date?' · '+fmtDate(m.date):''}</span>
         <span class="spacer"></span>
         ${fin?'<span class="badge b-gana">Finalizado</span>':`<button class="btn sm" onclick="finishMatch('${m.id}')">Cargar resultado</button>`}
@@ -1347,10 +1398,12 @@ async function createMatch(){
   if (!teamA || !teamB) return toast('Necesitás al menos 2 países', true);
   if (teamA === teamB) return toast('Elegí países distintos', true);
   const odds = matchOdds(teamA, teamB);
+  const toPoints = Math.max(1, Math.floor(+$('mToPoints').value || 30));
   try {
     const ref = await db.collection('matches').add({
       eraId, compId: $('mComp').value || '', teamA, teamB,
       kind: $('mKind').value, title: ($('mTitle') ? $('mTitle').value.trim() : ''),
+      toPoints,
       date: $('mDate').value ? new Date($('mDate').value+'T12:00:00').getTime() : 0,
       status:'programado', scoreA:0, scoreB:0, odds, createdAt: Date.now()
     });
@@ -1363,10 +1416,11 @@ function finishMatch(id){
   const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
   openModal(`<h3>Resultado: ${esc(cName(m.teamA))} vs ${esc(cName(m.teamB))}</h3>
     <div class="grid g2">
-      <div><label class="f">GOLES ${esc(cName(m.teamA)).toUpperCase()}</label><input id="fsA" type="number" min="0" value="0"></div>
-      <div><label class="f">GOLES ${esc(cName(m.teamB)).toUpperCase()}</label><input id="fsB" type="number" min="0" value="0"></div>
+      <div><label class="f">PUNTOS ${esc(cName(m.teamA)).toUpperCase()}</label><input id="fsA" type="number" min="0" value="0"></div>
+      <div><label class="f">PUNTOS ${esc(cName(m.teamB)).toUpperCase()}</label><input id="fsB" type="number" min="0" value="0"></div>
     </div>
-    ${preds.length?`<p class="muted" style="margin-top:10px">Se liquidan ${preds.length} pronósticos pendientes automáticamente.</p>`:''}
+    <p class="muted" style="margin-top:10px">⚠️ Se juega a ${m.toPoints||30} puntos y NO puede haber empate: el de más puntos gana. Las apuestas al resultado exacto pagan x${exactOdds(m.toPoints||30)}; si quedaron a 1 punto del real, pagan el 40%.</p>
+    ${preds.length?`<p class="muted">Se liquidan ${preds.length} pronósticos pendientes automáticamente.</p>`:''}
     <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
     <button class="btn" onclick="doFinishMatch('${id}')">Finalizar partido</button></div>`);
 }
@@ -1377,15 +1431,21 @@ async function doFinishMatch(id){
   const m0 = byId(DB.matches, id);
   if (m0 && m0.status === 'finalizado') return toast('Ese partido ya está finalizado', true);
   const sA = Math.max(0, Math.floor(+$('fsA').value||0)), sB = Math.max(0, Math.floor(+$('fsB').value||0));
-  const result = sA > sB ? 'A' : sA < sB ? 'B' : 'D';
+  if (sA === sB) return toast('No puede haber empate: se juega por puntos, cargá un ganador', true);
+  const result = sA > sB ? 'A' : 'B';
   try {
     const batch = db.batch();
     batch.update(db.collection('matches').doc(id), { status:'finalizado', scoreA:sA, scoreB:sB });
     const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
     const winByUser = {};
     preds.forEach(p => {
-      batch.update(db.collection('predictions').doc(p.id), { status: p.pick === result ? 'ganada' : 'perdida', settledAt: Date.now() });
-      if (p.pick === result) winByUser[p.uid] = (winByUser[p.uid]||0) + Math.round(p.stake * p.odds);
+      let st = 'perdida', pay = 0;
+      if (p.pick === 'E'){
+        if (p.pickA === sA && p.pickB === sB){ st = 'ganada'; pay = Math.round(p.stake * p.odds); }
+        else if (Math.abs((p.pickA||0)-sA) <= 1 && Math.abs((p.pickB||0)-sB) <= 1){ st = 'cerca'; pay = Math.round(p.stake * p.odds * 0.4); }
+      } else if (p.pick === result){ st = 'ganada'; pay = Math.round(p.stake * p.odds); }
+      batch.update(db.collection('predictions').doc(p.id), { status: st, settledAt: Date.now() });
+      if (pay > 0) winByUser[p.uid] = (winByUser[p.uid]||0) + pay;
     });
     Object.entries(winByUser).forEach(([u,w]) => {
       const cur = DB.users.find(x=>x.id===u);
