@@ -165,7 +165,8 @@ tr:hover td{background:rgba(255,255,255,.02)}
 <body>
 
 <!-- ================= PANTALLA AUTH ================= -->
-<div id="authScreen">
+<div id="splash" style="min-height:100vh;display:flex;align-items:center;justify-content:center"><div class="logo">PING BET<small>CARGANDO...</small></div></div>
+<div id="authScreen" class="hidden">
   <div class="auth-card">
     <div class="logo">PING BET<small>PRONÓSTICOS & RECOMPENSAS</small></div>
     <div class="tabs">
@@ -443,6 +444,7 @@ function init(){
       me = null; DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
                         predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[] };
       $('appScreen').classList.add('hidden');
+      $('splash').classList.add('hidden');
       $('authScreen').classList.remove('hidden');
       return;
     }
@@ -457,6 +459,7 @@ function init(){
         stats: { total: 0, aciertos: 0 }, createdAt: Date.now()
       });
     }
+    $('splash').classList.add('hidden');
     $('authScreen').classList.add('hidden');
     $('appScreen').classList.remove('hidden');
     startListeners(user.uid);
@@ -468,7 +471,7 @@ function startListeners(myUid){
   const on = (col, key, arrFn) => {
     authUnsub.push(db.collection(col).onSnapshot(s => {
       DB[key] = s.docs.map(d => ({ id: d.id, ...d.data() }));
-      arrFn && arrFn();
+      refreshSoon();
     }, e => console.warn(col, e.message)));
   };
   on('users','users'); on('eras','eras'); on('comps','comps'); on('matches','matches');
@@ -477,8 +480,7 @@ function startListeners(myUid){
   on('notices','notices'); on('invites','invites');
   authUnsub.push(db.collection('users').doc(myUid).onSnapshot(s => {
     me = s.exists ? { id: s.id, ...s.data() } : null;
-    renderChrome();
-    refreshView();
+    refreshSoon();
   }));
 }
 /* ---------- chrome (nav, topbar, era select) ---------- */
@@ -519,6 +521,19 @@ function setView(v){
   window.scrollTo({top:0});
 }
 function refreshView(){ if (me && !$('appScreen').classList.contains('hidden')) renderView(); }
+/* Actualiza la pantalla sola cuando cambian los datos (sin recargar) */
+let _rt = null;
+function refreshSoon(){
+  clearTimeout(_rt);
+  _rt = setTimeout(() => {
+    if (!me || $('appScreen').classList.contains('hidden')) return;
+    const a = document.activeElement;
+    // si estás escribiendo en un formulario, no se pisa lo que tipeás
+    if (a && $('view').contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    renderChrome();
+    renderView();
+  }, 200);
+}
 function renderView(){
   Object.values(charts).forEach(c => c.destroy()); charts = {};
   const f = { home:viewHome, predict:viewPredict, ranking:viewRanking, stats:viewStats,
