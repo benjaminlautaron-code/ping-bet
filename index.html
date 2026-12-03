@@ -544,6 +544,7 @@ function renderView(){
 function myPreds(){ return DB.predictions.filter(p => p.uid === uid()); }
 function eraName(id){ const e = byId(DB.eras,id); return e ? e.name : 'Era eliminada'; }
 /* Eras en el orden que elegiste (▲▼ en Admin → Eras) */
+const eraClosed = id => { const e = byId(DB.eras, id); return !!(e && e.closed); };
 const sortedEras = () => DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0) || (a.createdAt||0)-(b.createdAt||0));
 const eraOrder = id => { const i = sortedEras().findIndex(e=>e.id===id); return i < 0 ? 9999 : i; };
 function predStatusBadge(p){
@@ -641,6 +642,7 @@ function predictMatches(){
   return ms.map(m => {
     const fin = m.status === 'finalizado';
     const odds = m.odds || matchOdds(m.teamA, m.teamB);
+    const locked = !fin && eraClosed(m.eraId);
     const mine = myByMatch[m.id] || [];
     return `<div class="match-card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:8px"><span class="badge b-info">${m.kind==='amistoso'?'Amistoso':'Oficial'}</span>
@@ -651,7 +653,7 @@ function predictMatches(){
         <div class="vs">VS</div>
         <div class="team"><span class="fl">${cFlag(m.teamB)}</span>${esc(cName(m.teamB))}</div>
       </div>
-      ${fin ? `<div class="muted" style="text-align:center">Partido finalizado</div>`
+      ${fin || locked ? `<div class="muted" style="text-align:center">${fin ? 'Partido finalizado' : 'Era finalizada: apuestas cerradas'}</div>`
       : `<div class="odds-row">
           <button class="odds-btn" onclick="betMatch('${m.id}','A')"><div class="t">GANA ${esc(cName(m.teamA)).toUpperCase()}</div><div class="o">${odds.a}</div></button>
           <button class="odds-btn" onclick="betMatch('${m.id}','D')"><div class="t">EMPATE</div><div class="o">${odds.d}</div></button>
@@ -677,11 +679,12 @@ function predictChampions(){
   return cs.sort((a,b)=>eraOrder(a.eraId)-eraOrder(b.eraId) || (a.order||0)-(b.order||0)).map(c => {
     const mine = myByComp[c.id] || [];
     const champ = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
+    const closedC = c.status === 'cerrado' || eraClosed(c.eraId);
     return `<div class="card" style="margin-bottom:14px">
       <div class="row"><h3 style="margin:0">👑 ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
-        <span class="spacer"></span>${c.status==='cerrado' ? (champ?`<span class="badge b-gana">Campeón: ${champ}</span>`:'<span class="badge b-info">Cerrada</span>') : '<span class="badge b-pend">En curso</span>'}</div>
+        <span class="spacer"></span>${closedC ? (champ?`<span class="badge b-gana">Campeón: ${champ}</span>`:'<span class="badge b-info">Cerrada</span>') : '<span class="badge b-pend">En curso</span>'}</div>
       <div class="muted" style="margin:6px 0 12px">Cuotas por ranking histórico. Elegí el país campeón.</div>
-      ${c.status==='cerrado' && !champ ? '' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
+      ${closedC ? '<div class="muted">Apuestas cerradas.</div>' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
         ${ranking('all').map(rk=>`<button class="odds-btn" ${c.status==='cerrado'?'disabled':''} onclick="betChampion('${c.id}','${rk.id}')">
           <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div></button>`).join('')}
       </div>`}
@@ -704,11 +707,12 @@ function predictAwards(){
   return cs.map(c => {
     const mine = myByComp[c.id] || [];
     const win = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
+    const closedA = c.status === 'cerrado' || eraClosed(c.eraId);
     return `<div class="card" style="margin-bottom:14px">
       <div class="row"><h3 style="margin:0">🎖️ ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
-        <span class="spacer"></span>${c.status==='cerrado' ? (win?`<span class="badge b-gana">Ganador: ${win}</span>`:'<span class="badge b-info">Cerrado</span>') : '<span class="badge b-pend">En curso</span>'}</div>
+        <span class="spacer"></span>${closedA ? (win?`<span class="badge b-gana">Ganador: ${win}</span>`:'<span class="badge b-info">Cerrado</span>') : '<span class="badge b-pend">En curso</span>'}</div>
       <div class="muted" style="margin:6px 0 12px">Elegí el país cuyo jugador/representante gana el premio.</div>
-      ${c.status==='cerrado' ? '' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
+      ${closedA ? '<div class="muted">Apuestas cerradas.</div>' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
         ${ranking('all').map(rk=>`<button class="odds-btn" onclick="betAward('${c.id}','${rk.id}')">
           <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div></button>`).join('')}
       </div>`}
@@ -741,6 +745,9 @@ async function placeBet(bet){
   const stake = Math.floor(+$('betStake').value || 0);
   if (stake < 1) return toast('La apuesta mínima es 1 moneda', true);
   if (stake > (me.coins||0)) return toast('No tenés suficientes monedas', true);
+  const tgt = bet.targetType === 'match' ? byId(DB.matches, bet.targetId) : byId(DB.comps, bet.targetId);
+  if (!tgt || tgt.status === 'finalizado' || tgt.status === 'cerrado' || eraClosed(tgt.eraId))
+    return toast('Las apuestas de este mercado están cerradas', true);
   try {
     await db.runTransaction(async tx => {
       const uref = db.collection('users').doc(uid());
