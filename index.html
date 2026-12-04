@@ -1,4 +1,5 @@
 
+
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -184,6 +185,16 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .chip.perdida{border-color:var(--red);color:var(--red)}
 .chip.cerca{border-color:var(--blue);color:var(--blue)}
 .dot{display:inline-block;width:14px;height:14px;border-radius:50%;flex:none;border:1px solid rgba(255,255,255,.25)}
+/* Zona de botones del celular (safe area) y HUD a pantalla completa */
+#topbar{padding-top:calc(10px + env(safe-area-inset-top))}
+#bottomnav{padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+#view{padding-bottom:calc(100px + env(safe-area-inset-bottom))}
+#fxCanvas{position:fixed;inset:0;pointer-events:none;z-index:80;display:none}
+.avatar-frame{display:inline-block;line-height:0;border-radius:50%;background:conic-gradient(from 20deg, var(--fc1), var(--fc2), var(--fc1), var(--fc2), var(--fc1));box-shadow:0 0 10px color-mix(in srgb, var(--fc1) 60%, transparent)}
+.profile-banner{height:110px;background-size:cover;background-position:center;border-radius:var(--r) var(--r) 0 0}
+.medal-card{text-align:center;padding:10px 6px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--panel)}
+.medal-card.off{opacity:.38;cursor:default;filter:grayscale(1)}
+.medal-card.sel{border-color:var(--green);box-shadow:0 0 0 1px var(--green)}
 .event-banner{border-radius:14px;padding:14px 16px;margin-bottom:14px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.55);box-shadow:0 6px 18px rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.14)}
 .event-banner .eb-name{font-weight:800;font-size:1.15rem;letter-spacing:.3px}
 .event-banner .eb-count{font-family:var(--mono,monospace);font-weight:800;font-size:1.25rem;margin-top:4px}
@@ -244,6 +255,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
       <h2 id="viewTitle">Inicio</h2>
       <select id="eraSelect" class="hidden" style="width:auto;min-width:150px" onchange="setEraFilter(this.value)"></select>
       <div class="coins" id="bellBtn" style="cursor:pointer" onclick="openNotifPanel()">🔔<span class="badge b-pier" id="bellCount" style="margin-left:5px;display:none">0</span></div>
+      <div class="coins" id="musicBtn" style="cursor:pointer;display:none" onclick="toggleMusic()">🔊</div>
       <div class="coins" id="coinsChip">🪙 0</div>
     </div>
     <section id="view"></section>
@@ -307,7 +319,7 @@ function defaultTypeFor(name){
 let auth, db;
 let me = null;
 let DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
-           predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[] };
+           predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[] };
 let activeView = 'home';
 let eraFilter = 'all';
 let charts = {};
@@ -452,9 +464,38 @@ const sumStake = arr => arr.reduce((s,p) => s + p.stake, 0);
 const sumPot = arr => arr.reduce((s,p) => s + potentialOf(p), 0);
 const mineTag = arr => arr.length
   ? `<div class="mine-tag">✔ Tu apuesta<br>${coin(sumStake(arr))} → ${coin(sumPot(arr))}</div>` : '';
-const avatarHtml = (u, s) => u.photoURL
-  ? `<img class="avatar" style="width:${s}px;height:${s}px" src="${u.photoURL}">`
-  : `<span class="avatar def" style="width:${s}px;height:${s}px;font-size:${Math.round(s*0.42)}px">${esc((u.publicName||'?')[0].toUpperCase())}</span>`;
+const avatarHtml = (u, s) => {
+  const inner = u.photoURL
+    ? `<img class="avatar" style="width:${s}px;height:${s}px" src="${u.photoURL}">`
+    : `<span class="avatar def" style="width:${s}px;height:${s}px;font-size:${Math.round(s*0.42)}px">${esc((u.publicName||'?')[0].toUpperCase())}</span>`;
+  const fr = u && u.activeFrame ? byId(DB.frames, u.activeFrame) : null;
+  if (!fr) return inner;
+  const pad = Math.max(2, Math.round(s*0.07));
+  return `<span class="avatar-frame" style="--fc1:${esc(fr.color1||'#ffd54f')};--fc2:${esc(fr.color2||'#ff8f00')};padding:${pad}px">${inner}</span>`;
+};
+/* Perfil público de otro jugador (solo para ver) */
+function openProfile(id){
+  const u = byId(DB.users, id); if (!u) return;
+  const bn = u.activeBanner ? byId(DB.banners, u.activeBanner) : null;
+  const st = userStats(u);
+  const show = (u.showcase || []).map(medalById).filter(Boolean);
+  const earned = medalIdsFor(u);
+  openModal(`<h3>👤 Perfil de ${esc(u.publicName)}</h3>
+    ${bn?`<div class="profile-banner" style="height:84px;background:linear-gradient(115deg, ${esc(bn.c1)}, ${esc(bn.c2)});margin-bottom:10px"></div>`:''}
+    <div class="row" style="gap:14px">
+      ${avatarHtml(u, 56)}
+      <div style="flex:1"><b>${esc(u.publicName)}</b><br><span class="muted">@${esc(u.username)} · miembro desde ${fmtDate(u.createdAt||Date.now())}</span></div>
+    </div>
+    <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap">
+      <span class="chip pendiente">🔥 ${u.loginStreak||0} días de racha</span>
+      <span class="chip pendiente">🎯 ${st.won} aciertos</span>
+      <span class="chip pendiente">📊 ${st.pct}% de acierto</span>
+    </div>
+    ${show.length ? `<div class="muted" style="margin-top:14px;font-size:12px">🏅 SU VITRINA</div>
+      <div class="row" style="gap:10px;margin-top:6px">${show.map(m=>`<div class="stat" style="text-align:center;flex:1"><div style="font-size:26px">${m.ic}</div><div class="l" style="margin-top:4px">${esc(m.lb)}</div></div>`).join('')}</div>`
+      : '<div class="muted" style="margin-top:12px">Todavía no armó su vitrina de medallas.</div>'}
+    <div class="muted" style="margin-top:12px">Consiguió ${earned.length} de ${MEDALS.length} medallas</div>`);
+}
 
 /* =====================================================================
    AUTH
@@ -564,7 +605,7 @@ function init(){
     Object.values(charts).forEach(c => c.destroy()); charts = {};
     if (!user){
       me = null; DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
-                        predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[] };
+                        predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[] };
       $('appScreen').classList.add('hidden');
       $('splash').classList.add('hidden');
       $('authScreen').classList.remove('hidden');
@@ -600,11 +641,18 @@ function startListeners(myUid){
   on('countries','countries'); on('achievements','achievements'); on('predictions','predictions');
   on('oddsHistory','oddsHistory'); on('rewards','rewards'); on('redemptions','redemptions');
   on('notices','notices'); on('invites','invites'); on('themes','themes'); on('events','events');
+  on('frames','frames'); on('banners','banners'); on('pointBets','pointBets');
   // config de incentivos (plus diario y bonus semanal, editados por el admin)
   authUnsub.push(db.collection('config').doc('login').onSnapshot(s => {
     LOGIN_CFG = { ...LOGIN_DEF, ...(s.exists ? s.data() : {}) };
     refreshSoon();
   }, e => console.warn('config', e.message)));
+  // ambiente: música de fondo + partículas (lo ve todo el mundo)
+  authUnsub.push(db.collection('config').doc('ambience').onSnapshot(s => {
+    AMB = s.exists ? s.data() : {};
+    applyAmbience();
+    refreshSoon();
+  }, e => console.warn('ambience', e.message)));
   authUnsub.push(db.collection('users').doc(myUid).onSnapshot(s => {
     me = s.exists ? { id: s.id, ...s.data() } : null;
     if (me){ applyTheme(); claimLoginBonus(); }
@@ -665,7 +713,7 @@ const seenTs = () => +(localStorage.getItem('pb_seen')||0);
 function markSeen(){ localStorage.setItem('pb_seen', String(Date.now())); renderChrome(); }
 function buildNotifications(){
   const items = [];
-  DB.notices.forEach(n => items.push({ t:n.createdAt||0, ic: n.kind==='canje'?'🎁':'📣', txt:n.text }));
+  DB.notices.forEach(n => items.push({ t:n.createdAt||0, ic: n.kind==='canje'?'🎁':'📣', txt:n.text, img:n.image||'' }));
   activePreds().filter(p => p.status==='ganada' || p.status==='cerca').forEach(p =>
     items.push({ t:p.settledAt||p.createdAt||0, ic:'🎉', txt:`Acertaste: ${predLabel(p)} · cobraste ${coin(payoutOf(p))}` }));
   DB.redemptions.filter(r => r.uid===uid() && r.status!=='pendiente').forEach(r =>
@@ -688,7 +736,8 @@ function openNotifPanel(){
   openModal(`<h3>🔔 Novedades ${unread?`<span class="badge b-pier">${unread} nuevas</span>`:''}</h3>
     ${items.length ? items.map(i=>`<div class="list-item" style="${i.t>seenTs()?'background:rgba(0,230,118,.06);border-radius:8px':''}">
       <div style="font-size:20px">${i.ic}</div>
-      <div style="flex:1"><span style="font-size:13.5px">${esc(i.txt)}</span><br><span class="muted" style="font-size:11px">${fmtDateTime(i.t)}</span></div>
+      <div style="flex:1"><span style="font-size:13.5px">${esc(i.txt)}</span><br><span class="muted" style="font-size:11px">${fmtDateTime(i.t)}</span>
+      ${i.img?`<img src="${i.img}" style="max-width:100%;max-height:180px;border-radius:8px;margin-top:6px" alt="">`:''}</div>
     </div>`).join('') : '<div class="muted">Todavía no hay novedades.</div>'}
     <div class="actions">
       ${('Notification' in window) && Notification.permission === 'default' ? '<button class="btn ghost sm" onclick="askNotifyPermission()">Activar avisos del celular</button>' : ''}
@@ -718,6 +767,9 @@ function applyTheme(){
   r.setProperty('--green-soft', `color-mix(in srgb, ${a} 14%, transparent)`);
   if (t.bg) r.setProperty('--bg', t.bg);
   if (t.panel) { r.setProperty('--panel', t.panel); r.setProperty('--panel2', `color-mix(in srgb, ${t.panel} 70%, white)`); }
+  // la barra del sistema (arriba y los botones de abajo del celular) sigue el tema elegido
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#070b09');
 }
 const themeOwned = id => !!(me && (me.themes||[]).includes(id));
 async function buyTheme(id){
@@ -744,23 +796,138 @@ async function buyTheme(id){
 /* =====================================================================
    MEDALLAS Y RACHA DEL PERFIL (se calculan solas)
 ===================================================================== */
-function myMedals(){
-  const st = userStats(me);
-  const m = [];
-  if (st.won >= 1) m.push(['🥉','Primera victoria']);
-  if (st.won >= 10) m.push(['🎯','10 aciertos']);
-  if (st.won >= 25) m.push(['🥇','25 aciertos']);
-  if (st.tot >= 50) m.push(['💯','50 pronósticos']);
-  if (st.tot >= 200) m.push(['🧠','200 pronósticos']);
-  if ((me.loginStreak||0) >= 7) m.push(['🔥','7 días seguidos']);
-  if ((me.loginStreak||0) >= 30) m.push(['🌋','30 días seguidos']);
-  const rank = DB.users.slice().map(u=>({ id:u.id, acc:userStats(u).won })).sort((a,b)=>b.acc-a.acc);
-  if (rank.length && rank[0].id === uid() && rank[0].acc > 0) m.push(['👑','Nº1 en aciertos']);
+const MEDALS = [
+  { id:'first_win', ic:'🥉', lb:'Primera victoria',      desc:'Ganá tu primera apuesta' },
+  { id:'w10',       ic:'🎯', lb:'10 aciertos',           desc:'Acertá 10 apuestas' },
+  { id:'w25',       ic:'🥇', lb:'25 aciertos',           desc:'Acertá 25 apuestas' },
+  { id:'b50',       ic:'💯', lb:'50 pronósticos',        desc:'Hacé 50 pronósticos' },
+  { id:'b200',      ic:'🧠', lb:'200 pronósticos',       desc:'Hacé 200 pronósticos' },
+  { id:'r7',        ic:'🔥', lb:'7 días seguidos',       desc:'Entrá 7 días seguidos' },
+  { id:'r30',       ic:'🌋', lb:'30 días seguidos',      desc:'Entrá 30 días seguidos' },
+  { id:'no1',       ic:'👑', lb:'Nº1 en aciertos',       desc:'Sé el que más acierta de todos' },
+  { id:'rich',      ic:'🐋', lb:'Mayor fortuna',         desc:'Tené más monedas que nadie' },
+  { id:'gift',      ic:'🛍️', lb:'Primer premio canjeado', desc:'Canjeá tu primer premio' },
+  { id:'exact',     ic:'🔮', lb:'Resultado exacto',      desc:'Acertá un resultado exacto' }
+];
+const medalById = id => MEDALS.find(m => m.id === id);
+function medalIdsFor(u){
+  if (!u) return [];
+  const st = userStats(u); const out = [];
+  if (st.won >= 1) out.push('first_win');
+  if (st.won >= 10) out.push('w10');
+  if (st.won >= 25) out.push('w25');
+  if (st.tot >= 50) out.push('b50');
+  if (st.tot >= 200) out.push('b200');
+  if ((u.loginStreak||0) >= 7) out.push('r7');
+  if ((u.loginStreak||0) >= 30) out.push('r30');
+  const rank = DB.users.slice().map(x=>({ id:x.id, acc:userStats(x).won })).sort((a,b)=>b.acc-a.acc);
+  if (rank.length && rank[0].id === u.id && rank[0].acc > 0) out.push('no1');
   const rich = DB.users.slice().sort((a,b)=>(b.coins||0)-(a.coins||0))[0];
-  if (rich && rich.id === uid()) m.push(['🐋','Mayor fortuna']);
-  if (DB.redemptions.some(r=>r.uid===uid() && r.status==='entregada')) m.push(['🛍️','Primer premio canjeado']);
-  if (DB.predictions.some(p=>p.uid===uid() && p.targetType==='match' && p.pick==='E' && p.status==='ganada')) m.push(['🔮','Resultado exacto']);
-  return m;
+  if (rich && rich.id === u.id) out.push('rich');
+  if (DB.redemptions.some(r=>r.uid===u.id && r.status==='entregada')) out.push('gift');
+  if (DB.predictions.some(p=>p.uid===u.id && p.targetType==='match' && p.pick==='E' && p.status==='ganada')) out.push('exact');
+  return out;
+}
+async function toggleShowcase(mid){
+  const cur = me.showcase || [];
+  let next;
+  if (cur.includes(mid)) next = cur.filter(x => x !== mid);
+  else {
+    if (!medalIdsFor(me).includes(mid)) return toast('Todavía no conseguiste esa medalla', true);
+    if (cur.length >= 3) return toast('La vitrina tiene 3 lugares: sacá una primero', true);
+    next = cur.concat([mid]);
+  }
+  try { await db.collection('users').doc(uid()).update({ showcase: next }); toast('Vitrina actualizada'); }
+  catch(e){ toast('No se pudo guardar: ' + (e.message||e), true); }
+}
+/* =====================================================================
+   AMBIENTE: música de fondo (bucle) + partículas que caen
+===================================================================== */
+let AMB = {};
+const PARTICLE_TYPES = [['none','Sin partículas'],['snow','❄️ Nieve (Navidad)'],['candy','🍬 Caramelos (Halloween)'],
+  ['confetti','🎉 Confeti (eventos)'],['hearts','💚 Corazones'],['stars','⭐ Estrellas']];
+let musicEl = null, musicOn = localStorage.getItem('pb_music') !== 'off', _musicGesture = false;
+function applyAmbience(){
+  startParticles(AMB.particles || 'none');
+  if (!musicEl){ musicEl = document.createElement('audio'); musicEl.loop = true; musicEl.preload = 'none'; document.body.appendChild(musicEl); }
+  const url = AMB.musicUrl || '';
+  if (url){ if (musicEl.getAttribute('src') !== url) musicEl.setAttribute('src', url); }
+  else musicEl.removeAttribute('src');
+  if (musicEl.paused && musicOn && url && _musicGesture) musicEl.play().catch(()=>{});
+  updateMusicBtn();
+}
+function toggleMusic(){
+  musicOn = !musicOn; localStorage.setItem('pb_music', musicOn ? 'on' : 'off');
+  if (musicEl){ if (musicOn && musicEl.getAttribute('src')) musicEl.play().catch(()=>{}); else musicEl.pause(); }
+  updateMusicBtn();
+}
+document.addEventListener('pointerdown', function once(){
+  _musicGesture = true;
+  if (musicOn && musicEl && musicEl.getAttribute('src') && musicEl.paused){ musicEl.play().catch(()=>{}); }
+  document.removeEventListener('pointerdown', once);
+});
+let fxCanvas = null, fxRaf = null, fxType = 'none', fxParts = [], fxLast = 0;
+function fxResize(){ if (fxCanvas){ fxCanvas.width = innerWidth; fxCanvas.height = innerHeight; } }
+function newPart(anyY){
+  const p = { x: Math.random()*innerWidth, y: anyY ? Math.random()*innerHeight : -24,
+    vy: 1 + Math.random()*2, vx: (Math.random()-.5)*.8, rot: Math.random()*6.28,
+    vr: (Math.random()-.5)*.12, size: 12 + Math.random()*14, ch: '', color: '' };
+  if (fxType === 'snow'){ p.ch = ['❄','❅','❆'][Math.floor(Math.random()*3)]; p.vy = .8 + Math.random()*1.4; }
+  else if (fxType === 'candy'){ p.ch = ['🍬','🍭'][Math.floor(Math.random()*2)]; }
+  else if (fxType === 'hearts'){ p.ch = ['💚','🤍'][Math.floor(Math.random()*2)]; }
+  else if (fxType === 'stars'){ p.ch = ['⭐','✨'][Math.floor(Math.random()*2)]; }
+  else if (fxType === 'confetti'){ p.color = ['#00e676','#ffd54f','#4fc3f7','#ff5252','#e040fb','#ffffff'][Math.floor(Math.random()*6)]; }
+  return p;
+}
+function startParticles(type){
+  type = type || 'none';
+  if (type === 'none'){ stopParticles(); fxType = 'none'; return; }
+  if (!fxCanvas){
+    fxCanvas = document.createElement('canvas'); fxCanvas.id = 'fxCanvas';
+    document.body.appendChild(fxCanvas);
+    addEventListener('resize', fxResize);
+  }
+  fxCanvas.style.display = 'block'; fxResize();
+  if (fxType === type && fxRaf) return;
+  fxType = type; fxParts = [];
+  const loop = t => {
+    fxRaf = requestAnimationFrame(loop);
+    if (t - fxLast < 33) return;
+    fxLast = t;
+    const ctx = fxCanvas.getContext('2d');
+    ctx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
+    const want = Math.min(60, Math.max(18, Math.floor(fxCanvas.width/14)));
+    while (fxParts.length < want) fxParts.push(newPart(true));
+    fxParts.forEach(p => {
+      p.y += p.vy; p.x += p.vx + Math.sin(p.y/40)*.6; p.rot += p.vr;
+      if (p.y > fxCanvas.height + 30){ p.y = -24; p.x = Math.random()*fxCanvas.width; }
+    });
+    fxParts.forEach(p => {
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
+      if (p.ch){ ctx.font = p.size + 'px serif'; ctx.fillText(p.ch, -p.size/2, p.size/2); }
+      else { ctx.fillStyle = p.color; ctx.fillRect(-p.size/2, -p.size/4, p.size, p.size/2); }
+      ctx.restore();
+    });
+  };
+  fxRaf = requestAnimationFrame(loop);
+}
+function stopParticles(){ if (fxRaf) cancelAnimationFrame(fxRaf); fxRaf = null; if (fxCanvas) fxCanvas.style.display = 'none'; }
+function updateMusicBtn(){
+  const el = $('musicBtn'); if (!el) return;
+  el.style.display = (AMB.musicUrl) ? '' : 'none';
+  el.textContent = musicOn ? '🔊' : '🔇';
+  el.title = AMB.musicName || 'Música de fondo';
+}
+function toggleFullscreen(){
+  const d = document, el = d.documentElement;
+  if (!d.fullscreenElement && !d.webkitFullscreenElement){
+    const req = el.requestFullscreen || el.webkitRequestFullscreen;
+    if (!req) return toast('Tu navegador no permite pantalla completa', true);
+    try { const r = req.call(el); if (r && r.catch) r.catch(()=>{}); } catch(e){ toast('No se pudo abrir pantalla completa', true); }
+  } else {
+    const ex = d.exitFullscreen || d.webkitExitFullscreen;
+    if (ex) try { ex.call(d); } catch(e){}
+  }
 }
 /* =====================================================================
    CARTEL DE EVENTO ACTIVO en Pronósticos (nombre + cuenta regresiva)
@@ -857,6 +1024,7 @@ function renderChrome(){
   const uc = unreadCount();
   const bc = $('bellCount');
   if (bc){ bc.textContent = uc; bc.style.display = uc ? 'inline-block' : 'none'; }
+  updateMusicBtn();
   checkSystemNotification();
   const opts = ['<option value="all">🌍 Histórico (todas las eras)</option>']
     .concat(sortedEras().map(e =>
@@ -895,6 +1063,27 @@ function renderView(){
 function eraName(id){ const e = byId(DB.eras,id); return e ? e.name : 'Era eliminada'; }
 /* Eras en el orden que elegiste (▲▼ en Admin → Eras) */
 const eraClosed = id => { const e = byId(DB.eras, id); return !!(e && e.closed); };
+/* Apuestas abiertas: la era no está finalizada y no venció la fecha de cierre programada */
+const betsAllowed = id => {
+  const e = byId(DB.eras, id);
+  return !eraClosed(id) && !(e && e.betCloseAt && Date.now() >= e.betCloseAt);
+};
+function betClosedMsg(id){
+  const e = byId(DB.eras, id) || {};
+  if (e.betCloseAt && Date.now() >= e.betCloseAt)
+    return `🔒 Las apuestas de "${e.name}" cerraron el ${fmtDateTime(e.betCloseAt)}. Esperá a que se suban los resultados`;
+  return `🔒 Las apuestas de la era "${e.name || 'actual'}" están cerradas`;
+}
+function betCloseBanner(){
+  const eid = eraFilter !== 'all' ? eraFilter : (sortedEras()[0] || {}).id;
+  const e = byId(DB.eras, eid || '');
+  if (!e || e.closed) return '';
+  if (e.betCloseAt && Date.now() >= e.betCloseAt)
+    return `<div class="chip pendiente" style="display:block;text-align:center;margin-bottom:12px">${esc(betClosedMsg(eid))}</div>`;
+  if (e.betCloseAt)
+    return `<div class="chip cerca" style="display:block;text-align:center;margin-bottom:12px">⏳ Las apuestas de "${esc(e.name)}" cierran: ${fmtDateTime(e.betCloseAt)}</div>`;
+  return '';
+}
 const sortedEras = () => DB.eras.slice().sort((a,b)=>(a.order||0)-(b.order||0) || (a.createdAt||0)-(b.createdAt||0));
 const eraOrder = id => { const i = sortedEras().findIndex(e=>e.id===id); return i < 0 ? 9999 : i; };
 function predStatusBadge(p){
@@ -947,6 +1136,7 @@ function viewHome(){
     <div class="card">${ notices.length ? notices.map(n => `
       <div class="notice ${n.kind==='canje'?'canje':''}">
         <div style="font-weight:700;font-size:14px">${n.kind==='canje'?'🎁 ':''}${esc(n.text)}</div>
+        ${n.image?`<img src="${n.image}" style="max-width:100%;max-height:320px;border-radius:10px;margin-top:8px" alt="">`:''}
         <div class="n-date">${fmtDateTime(n.createdAt)} · ${esc(n.author||'Administración')}</div>
       </div>`).join('') : '<div class="muted">Todavía no hay avisos.</div>' }</div>
     <div class="grid g2" style="margin-top:14px">
@@ -968,16 +1158,18 @@ function viewHome(){
    VISTA: PRONÓSTICOS
 ===================================================================== */
 function viewPredict(){
-  const tabs = ['partidos','campeones','premios'];
+  const tabs = ['partidos','campeones','premios','puntos'];
+  const tabLabels = { partidos:'Partidos', campeones:'Campeones', premios:'Premios', puntos:'🏁 Puntos finales' };
   if (!viewPredict.tab) viewPredict.tab = 'partidos';
   const t = viewPredict.tab;
   let body = '';
   if (t === 'partidos') body = predictMatches();
   if (t === 'campeones') body = predictChampions();
   if (t === 'premios') body = predictAwards();
-  $('view').innerHTML = `${eventBanners()}
-    <div class="tabs" style="max-width:520px;margin-bottom:16px">
-      ${tabs.map(x=>`<button class="${t===x?'on':''}" onclick="viewPredict.tab='${x}';renderView()">${x[0].toUpperCase()+x.slice(1)}</button>`).join('')}
+  if (t === 'puntos') body = predictPoints();
+  $('view').innerHTML = `${eventBanners()}${betCloseBanner()}
+    <div class="tabs" style="max-width:560px;margin-bottom:16px">
+      ${tabs.map(x=>`<button class="${t===x?'on':''}" onclick="viewPredict.tab='${x}';renderView()">${tabLabels[x]}</button>`).join('')}
     </div>${body}`;
   tickEventBanners();
 }
@@ -996,7 +1188,7 @@ function predictMatches(){
   return ms.map(m => {
     const fin = m.status === 'finalizado';
     const odds = m.odds || matchOdds(m.teamA, m.teamB);
-    const locked = !fin && eraClosed(m.eraId);
+    const locked = !fin && !betsAllowed(m.eraId);
     const mine = myByMatch[m.id] || [];
     const mineA = mine.filter(p=>p.pick==='A'), mineB = mine.filter(p=>p.pick==='B');
     const toPts = m.toPoints || 30;
@@ -1122,7 +1314,7 @@ function predictChampions(){
   }).map(c => {
     const mine = myByComp[c.id] || [];
     const champ = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
-    const closedC = c.status === 'cerrado' || eraClosed(c.eraId);
+    const closedC = c.status === 'cerrado' || !betsAllowed(c.eraId);
     const oddsMap = championOddsMap(c.type);
     const favs = crowdFavorites(c.id);
     return `<div class="card" style="margin-bottom:14px">
@@ -1153,7 +1345,7 @@ function predictAwards(){
   }).map(c => {
     const mine = myByComp[c.id] || [];
     const win = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
-    const closedA = c.status === 'cerrado' || eraClosed(c.eraId);
+    const closedA = c.status === 'cerrado' || !betsAllowed(c.eraId);
     const oddsMap = championOddsMap(c.type);
     const favs = crowdFavorites(c.id);
     return `<div class="card" style="margin-bottom:14px">
@@ -1196,8 +1388,9 @@ async function placeBet(bet){
   if (stake < 1) return toast('La apuesta mínima es 1 moneda', true);
   if (stake > (me.coins||0)) return toast('No tenés suficientes monedas', true);
   const tgt = bet.targetType === 'match' ? byId(DB.matches, bet.targetId) : byId(DB.comps, bet.targetId);
-  if (!tgt || tgt.status === 'finalizado' || tgt.status === 'cerrado' || eraClosed(tgt.eraId))
+  if (!tgt || tgt.status === 'finalizado' || tgt.status === 'cerrado')
     return toast('Las apuestas de este mercado están cerradas', true);
+  if (!betsAllowed(tgt.eraId)) return toast(betClosedMsg(tgt.eraId), true);
   try {
     await db.runTransaction(async tx => {
       const uref = db.collection('users').doc(uid());
@@ -1216,6 +1409,90 @@ async function placeBet(bet){
     toast('¡Pronóstico registrado!');
     closeModal();
   } catch(err){ toast('No se pudo apostar: ' + (err.message||err), true); }
+}
+
+/* =====================================================================
+   APUESTAS DE PUNTOS FINALES: ¿con cuántos puntos termina cada país?
+===================================================================== */
+function predictPoints(){
+  const eid = eraFilter !== 'all' ? eraFilter : (sortedEras()[0] || {}).id;
+  const e = byId(DB.eras, eid || '');
+  if (!e) return '<div class="card muted">Creá una era primero.</div>';
+  const bets = DB.pointBets.filter(b => b.eraId === eid);
+  const mine = bets.filter(b => b.uid === uid());
+  const open = betsAllowed(eid);
+  const st = b => b.status === 'pendiente' ? '<span class="badge b-info">En juego</span>'
+    : b.status === 'ganada' ? `<span class="badge b-gana">Ganada (+${coin(b.payout||0)})</span>`
+    : '<span class="badge b-pier">Perdida</span>';
+  return `
+  <div class="card" style="max-width:600px">
+    <h3>🏁 ¿Con cuántos puntos termina cada país?</h3>
+    <div class="muted" style="margin-bottom:10px">Elegí un país y arriesgá cuántos puntos va a tener al finalizar la era <b>${esc(e.name)}</b>. Cuando el administrador liquide, en cada país gana quien haya pegado más cerca y se lleva el pozo de ese país (si empatan, lo reparten).</div>
+    ${!open ? `<div class="chip pendiente" style="display:block;text-align:center;margin-bottom:10px">${esc(betClosedMsg(eid))}</div>` : `
+    <label class="f">PAÍS</label><select id="pbCountry">${countryOpts()}</select>
+    <label class="f">¿CUÁNTOS PUNTOS VA A SACAR?</label><input id="pbPoints" type="number" min="0" placeholder="Ej: 120">
+    <label class="f">MONEDAS A APOSTAR</label><input id="pbStake" type="number" min="1" value="20">
+    <div class="muted" style="margin:6px 0 10px">Tenés ${coin(me.coins)}</div>
+    <button class="btn" onclick="createPointBet('${eid}')">Apostar</button>`}
+    ${mine.length ? `<div class="muted" style="margin-top:14px;font-size:12px">TUS APUESTAS DE PUNTOS</div>
+      ${mine.map(b=>`<div class="list-item"><div style="flex:1">${cFlag(b.countryId)} <b>${esc(cName(b.countryId))}</b>: <b>${b.points}</b> pts por ${coin(b.stake)}${b.actual!=null?`<br><span class="muted">Terminó con ${b.actual} pts</span>`:''}</div>${st(b)}</div>`).join('')}` : ''}
+    ${bets.filter(b=>b.uid!==uid()).length ? `<div class="muted" style="margin-top:14px;font-size:12px">LO QUE APOSTARON LOS DEMÁS</div>
+      ${bets.filter(b=>b.uid!==uid()).slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,30).map(b=>`<div class="list-item"><div style="flex:1"><b>${esc((byId(DB.users,b.uid)||{}).publicName||'?')}</b> · ${cFlag(b.countryId)} ${esc(cName(b.countryId))}</div><span class="muted"><b>${b.points}</b> pts · ${coin(b.stake)}</span></div>`).join('')}` : ''}
+  </div>`;
+}
+async function createPointBet(eid){
+  if (!betsAllowed(eid)) return toast(betClosedMsg(eid), true);
+  const countryId = $('pbCountry').value;
+  const points = Math.floor(+$('pbPoints').value || 0);
+  const stake = Math.floor(+$('pbStake').value || 0);
+  if (!countryId) return toast('Elegí un país', true);
+  if (stake < 1) return toast('La apuesta mínima es 1 moneda', true);
+  if (stake > (me.coins||0)) return toast('No tenés suficientes monedas', true);
+  try {
+    await db.runTransaction(async tx => {
+      const uref = db.collection('users').doc(uid());
+      const u = await tx.get(uref);
+      if (!u.exists || u.data().coins < stake) throw new Error('Monedas insuficientes');
+      tx.update(uref, { coins: u.data().coins - stake });
+      tx.set(db.collection('pointBets').doc(), { eraId: eid, uid: uid(), countryId, points, stake, status:'pendiente', createdAt: Date.now() });
+    });
+    toast('¡Apuesta de puntos registrada!'); renderView();
+  } catch(err){ toast('No se pudo apostar: ' + (err.message||err), true); }
+}
+async function settlePointBets(eid){
+  const e = byId(DB.eras, eid); if (!e) return;
+  const bets = DB.pointBets.filter(b => b.eraId === eid && b.status === 'pendiente');
+  if (!bets.length) return toast('No hay apuestas de puntos pendientes en esta era', true);
+  if (!confirm('Se liquida con los puntos ACTUALES de los países (logros + ajuste manual). Liquida cuando ya terminó todo de la era. ¿Seguro?')) return;
+  try {
+    const batch = db.batch();
+    const byCountry = {}, pays = {};
+    bets.forEach(b => { (byCountry[b.countryId] = byCountry[b.countryId] || []).push(b); });
+    Object.entries(byCountry).forEach(([cid, list]) => {
+      const rk = ranking(eid).find(c => c.id === cid);
+      if (!rk) return;
+      const actual = rk.pts || 0;
+      const best = Math.min(...list.map(b => Math.abs(b.points - actual)));
+      const winners = list.filter(b => Math.abs(b.points - actual) === best);
+      const pot = list.reduce((t,b) => t + b.stake, 0);
+      const share = Math.floor(pot / winners.length);
+      winners.forEach(b => {
+        batch.update(db.collection('pointBets').doc(b.id), { status:'ganada', actual, payout: share });
+        pays[b.uid] = (pays[b.uid] || 0) + share;
+      });
+      list.filter(b => !winners.includes(b)).forEach(b => batch.update(db.collection('pointBets').doc(b.id), { status:'perdida', actual }));
+    });
+    Object.entries(pays).forEach(([u, w]) => {
+      const cur = DB.users.find(x => x.id === u);
+      if (cur && w > 0){
+        batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
+        batch.set(db.collection('notices').doc(), { kind:'admin',
+          text: `🏁 ${cur.publicName} pegó cerca con los puntos finales y ganó ${coin(w)}`, author:'PING BET', createdAt: Date.now() });
+      }
+    });
+    await batch.commit();
+    toast('Apuestas de puntos liquidadas');
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
 }
 
 /* =====================================================================
@@ -1321,7 +1598,7 @@ function viewStats(){
     </div>
     <div class="sec-title">👥 Participantes</div>
     <div class="card">
-      ${byCoins.map((u,i)=>`<div class="urow">
+      ${byCoins.map((u,i)=>`<div class="urow" style="cursor:pointer" onclick="openProfile('${u.id}')">
         <span class="pos ${i<3?'top':''}">#${i+1}</span>${avatarHtml(u, 42)}
         <div style="flex:1;min-width:0"><div class="nm">${esc(u.publicName)}</div>
           <div class="st">
@@ -1426,6 +1703,26 @@ function viewShop(){
         ${me.activeTheme===t.id?'':`<button class="btn sm ${themeOwned(t.id)?'ghost':''}" onclick="buyTheme('${t.id}')">${themeOwned(t.id)?'Usar':'Comprar'}</button>`}
       </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay temas custom. El administrador puede crearlos en Admin → Temas.</div>'}
     </div>
+    <div class="sec-title">🖼️ Marcos para tu foto de perfil</div>
+    <div class="card">
+      <div class="muted" style="margin-bottom:12px">Bordes brillantes que rodean tu foto en toda la app. Se ven en tu perfil y cuando otros entran a verte.</div>
+      ${(me.activeFrame)?`<div class="list-item"><div style="flex:1"><b>Sin marco</b><br><span class="muted">Tu foto normal, sin borde</span></div><button class="btn sm ghost" onclick="setActiveCosmetic('frames','')">Quitar marco</button></div>`:''}
+      ${DB.frames.slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(f=>`<div class="list-item">
+        <span class="avatar-frame" style="--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span></span>
+        <div style="flex:1"><b>${esc(f.name)}</b> ${me.activeFrame===f.id?'<span class="badge b-gana">En uso</span>':(me.frames||[]).includes(f.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(f.price||0)>0?'Cuesta '+coin(f.price):'Gratis'}</span></div>
+        ${me.activeFrame===f.id?'':`<button class="btn sm ${(me.frames||[]).includes(f.id)?'ghost':''}" onclick="buyCosmetic('frames','${f.id}')">${(me.frames||[]).includes(f.id)?'Usar':'Comprar'}</button>`}
+      </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay marcos. El administrador puede crearlos en Admin → Cosméticos.</div>'}
+    </div>
+    <div class="sec-title">🎌 Banners para tu perfil</div>
+    <div class="card">
+      <div class="muted" style="margin-bottom:12px">Un cartel de color arriba de tu perfil. Los demás lo ven cuando entran a tu perfil.</div>
+      ${(me.activeBanner)?`<div class="list-item"><div style="flex:1"><b>Sin banner</b><br><span class="muted">Tu perfil normal</span></div><button class="btn sm ghost" onclick="setActiveCosmetic('banners','')">Quitar banner</button></div>`:''}
+      ${DB.banners.slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(b=>`<div class="list-item">
+        <span style="width:56px;height:30px;border-radius:8px;display:inline-block;background:linear-gradient(115deg, ${esc(b.c1||'#00e676')}, ${esc(b.c2||'#065f46')});border:1px solid var(--line2)"></span>
+        <div style="flex:1"><b>${esc(b.name)}</b> ${me.activeBanner===b.id?'<span class="badge b-gana">En uso</span>':(me.banners||[]).includes(b.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(b.price||0)>0?'Cuesta '+coin(b.price):'Gratis'}</span></div>
+        ${me.activeBanner===b.id?'':`<button class="btn sm ${(me.banners||[]).includes(b.id)?'ghost':''}" onclick="buyCosmetic('banners','${b.id}')">${(me.banners||[]).includes(b.id)?'Usar':'Comprar'}</button>`}
+      </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay banners. El administrador puede crearlos en Admin → Cosméticos.</div>'}
+    </div>
     <div class="sec-title">📜 Historial de canjes</div>
     <div class="card">
       ${myReds.length ? myReds.map(r=>`<div class="list-item">
@@ -1462,6 +1759,33 @@ async function doRedeem(rid){
   } catch(err){ toast('No se pudo canjear: ' + (err.message||err), true); }
 }
 /* =====================================================================
+   COSMÉTICOS: marcos de perfil y banners (comprables con monedas)
+===================================================================== */
+async function buyCosmetic(col, id){
+  const item = byId(DB[col], id); if (!item) return;
+  const key = col === 'frames' ? 'frames' : 'banners';
+  const activeKey = col === 'frames' ? 'activeFrame' : 'activeBanner';
+  const owned = (me[key] || []).includes(id);
+  if (owned){
+    try { await db.collection('users').doc(uid()).update({ [activeKey]: id }); toast('¡Listo!'); renderView(); }
+    catch(e){ toast('No se pudo activar: ' + (e.message||e), true); }
+    return;
+  }
+  if ((me.coins||0) < (item.price||0)) return toast('No te alcanzan las monedas', true);
+  if (!confirm(`¿Comprar "${item.name}" por ${coin(item.price||0)}?`)) return;
+  try {
+    await db.collection('users').doc(uid()).update({ coins: (me.coins||0) - (item.price||0),
+      [key]: firebase.firestore.FieldValue.arrayUnion(id), [activeKey]: id });
+    toast('¡Comprado y activado!'); renderView();
+  } catch(e){ toast('No se pudo comprar: ' + (e.message||e), true); }
+}
+async function setActiveCosmetic(col, id){
+  const activeKey = col === 'frames' ? 'activeFrame' : 'activeBanner';
+  try { await db.collection('users').doc(uid()).update({ [activeKey]: id }); renderView(); }
+  catch(e){ toast('No se pudo cambiar: ' + (e.message||e), true); }
+}
+
+/* =====================================================================
    VISTA: PERFIL
 ===================================================================== */
 function viewProfile(){
@@ -1469,11 +1793,16 @@ function viewProfile(){
   const reds = DB.redemptions.filter(r=>r.uid===uid()).sort((a,b)=>b.createdAt-a.createdAt);
   const prize = p => p.status==='pendiente' ? `puede dar ${coin(potentialOf(p))}`
     : p.status==='perdida' ? '—' : `cobraste ${coin(payoutOf(p))}`;
+  const bn = me.activeBanner ? byId(DB.banners, me.activeBanner) : null;
+  const earned = medalIdsFor(me);
+  const show = (me.showcase || []).map(medalById).filter(Boolean);
+  const missing = MEDALS.filter(m => !earned.includes(m.id));
   $('view').innerHTML = `
-    <div class="card">
+    <div class="card" style="padding:0;overflow:hidden">
+      ${bn?`<div class="profile-banner" style="background:linear-gradient(115deg, ${esc(bn.c1)}, ${esc(bn.c2)})"></div>`:''}
+      <div style="padding:16px">
       <div class="row" style="gap:16px">
-        ${me.photoURL ? `<img class="avatar" style="width:64px;height:64px" src="${me.photoURL}">`
-                      : `<div class="avatar def" style="width:64px;height:64px;font-size:26px">${esc((me.publicName||'?')[0].toUpperCase())}</div>`}
+        ${avatarHtml(me, 64)}
         <div style="flex:1">
           <h3 style="margin:0">${esc(me.publicName)}</h3>
           <div class="muted">@${esc(me.username)} · ${esc(me.email)}</div>
@@ -1486,20 +1815,48 @@ function viewProfile(){
         <span class="chip pendiente">🎯 ${userStats(me).won} aciertos</span>
         <span class="chip pendiente">📊 ${userStats(me).pct}% de acierto</span>
       </div>
-    </div>
-    <div class="sec-title">🏅 Tus medallas</div>
-    <div class="card">
-      <div class="row" style="gap:10px">
-        ${myMedals().map(([ic,lb])=>`<div class="stat" style="text-align:center;min-width:110px;flex:1;max-width:170px">
-          <div style="font-size:30px">${ic}</div><div class="l" style="margin-top:6px">${esc(lb)}</div></div>`).join('')}
       </div>
-      ${myMedals().length ? '' : '<div class="muted">Todavía no tenés medallas: ganá tu primera apuesta, sumá aciertos o mantené la racha diaria para desbloquearlas.</div>'}
+    </div>
+    <div class="sec-title">🏆 Tu vitrina (elegí hasta 3 medallas)</div>
+    <div class="card">
+      <div class="muted" style="margin-bottom:10px">Estas son las que ve cualquiera que entre a tu perfil. Tocá una medalla conseguida abajo para ponerla o sacarla de la vitrina.</div>
+      <div class="row" style="gap:10px">
+        ${[0,1,2].map(i=>{ const m = show[i];
+          return m ? `<div class="medal-card sel" style="flex:1;min-width:100px" onclick="toggleShowcase('${m.id}')">
+            <div style="font-size:30px">${m.ic}</div><div class="l" style="margin-top:6px">${esc(m.lb)}</div><div class="muted" style="font-size:11px;margin-top:4px">Tocá para sacar</div></div>`
+          : `<div class="medal-card off" style="flex:1;min-width:100px"><div style="font-size:30px">➕</div><div class="l" style="margin-top:6px">Lugar ${i+1} libre</div></div>`;
+        }).join('')}
+      </div>
+    </div>
+    <div class="sec-title">🏅 Tus medallas (${earned.length} de ${MEDALS.length})</div>
+    <div class="card">
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        ${earned.map(mid=>{ const m = medalById(mid); if (!m) return '';
+          const sel = (me.showcase||[]).includes(mid);
+          return `<div class="medal-card ${sel?'sel':''}" style="min-width:100px;flex:1;max-width:170px" onclick="toggleShowcase('${mid}')">
+            <div style="font-size:30px">${m.ic}</div><div class="l" style="margin-top:6px">${esc(m.lb)}</div><div class="muted" style="font-size:11px;margin-top:4px">${sel?'En la vitrina':'Tocá para vitrina'}</div></div>`;
+        }).join('')}
+      </div>
+      ${earned.length ? '' : '<div class="muted">Todavía no tenés medallas: ganá tu primera apuesta, sumá aciertos o mantené la racha diaria para desbloquearlas.</div>'}
+    </div>
+    <div class="sec-title">🔒 Medallas que te faltan</div>
+    <div class="card">
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        ${missing.length ? missing.map(m=>`<div class="medal-card off" style="min-width:100px;flex:1;max-width:170px">
+          <div style="font-size:30px">${m.ic}</div><div class="l" style="margin-top:6px">${esc(m.lb)}</div><div class="muted" style="font-size:11px;margin-top:4px">${esc(m.desc)}</div></div>`).join('')
+          : '<div class="muted">¡Las tenés todas! 🏆</div>'}
+      </div>
     </div>
     <div class="sec-title">✏️ Editar perfil</div>
     <div class="card" style="max-width:480px">
       <label class="f">NOMBRE PÚBLICO</label><input id="pfName" value="${esc(me.publicName)}" maxlength="24">
       <label class="f">IMAGEN DE PERFIL</label><input id="pfPhoto" type="file" accept="image/*">
       <br><button class="btn" onclick="saveProfile()">Guardar cambios</button>
+    </div>
+    <div class="card" style="max-width:480px;margin-top:12px">
+      <h3>📱 Pantalla completa</h3>
+      <div class="muted" style="margin-bottom:10px">Oculta la barra de navegación del celular para jugar sin interrupciones. Podés salir en cualquier momento con el botón "atrás" del sistema.</div>
+      <button class="btn" onclick="toggleFullscreen()">⛶ Abrir pantalla completa</button>
     </div>
     <div class="sec-title">🎯 Historial de pronósticos</div>
     <div class="card"><div class="tbl-wrap"><table>
@@ -1532,7 +1889,8 @@ async function saveProfile(){
 const ADMIN_TABS = [
   ['eras','Eras'],['comps','Competiciones'],['matches','Partidos'],['countries','Países'],
   ['ach','Logros y premios'],['shop','Tienda'],['reds','Canjes'],['notices','Avisos'],
-  ['users','Usuarios'],['invites','Invitaciones'],['themes','Temas'],['events','Eventos'],['extras','Incentivos'],
+  ['users','Usuarios'],['invites','Invitaciones'],['themes','Temas'],['events','Eventos'],
+  ['amb','🎵 Ambiente'],['cosm','Cosméticos'],['extras','Incentivos'],
   ['backup','Copia de seguridad']
 ];
 function viewAdmin(){
@@ -1544,6 +1902,7 @@ function viewAdmin(){
   const f = { eras:adminEras, comps:adminComps, matches:adminMatches, countries:adminCountries,
               ach:adminAch, shop:adminShop, reds:adminReds, notices:adminNotices,
               users:adminUsers, invites:adminInvites, themes:adminThemes, events:adminEvents,
+              amb:adminAmbience, cosm:adminCosmetics,
               extras:adminExtras, backup:adminBackup }[viewAdmin.tab];
   $('view').innerHTML = tabsHtml + f();
 }
@@ -1577,15 +1936,40 @@ function adminEras(){
       <div class="row">
         <b style="font-size:15px">${i+1}. ${esc(e.name)}</b>${e.date?` <span class="muted">${fmtDate(e.date)}</span>`:''}
         ${e.closed?'<span class="badge b-info">Finalizada</span>':'<span class="badge b-gana">Activa</span>'}
+        ${e.betCloseAt?`<span class="badge b-pier">🔒 Apuestas cierran: ${fmtDateTime(e.betCloseAt)}</span>`:''}
         <span class="muted">${comps} competiciones</span>
         <span class="spacer"></span>
         <button class="btn sm ghost" ${i===0?'disabled':''} onclick="moveEra('${e.id}',-1)">▲</button>
         <button class="btn sm ghost" ${i===eras.length-1?'disabled':''} onclick="moveEra('${e.id}',1)">▼</button>
         <button class="btn sm ghost" onclick="renameEra('${e.id}','${esc(e.name).replace(/'/g,"\\'")}')">Renombrar</button>
+        <button class="btn sm ghost" onclick="setEraClose('${e.id}')">⏳ Cierre de apuestas</button>
+        ${e.betCloseAt?`<button class="btn sm ghost" onclick="clearEraClose('${e.id}')">🔓 Abrir apuestas</button>`:''}
+        ${DB.pointBets.some(b=>b.eraId===e.id && b.status==='pendiente')?`<button class="btn sm" onclick="settlePointBets('${e.id}')">🏁 Liquidar puntos finales</button>`:''}
         <button class="btn sm ghost" onclick="toggleEraClosed('${e.id}',${!e.closed})">${e.closed?'Reactivar':'Marcar finalizada'}</button>
         <button class="btn sm danger" onclick="deleteEra('${e.id}','${esc(e.name).replace(/'/g,"\\'")}')">Eliminar</button>
       </div>
     </div>`; }).join('') || '<div class="card muted">Todavía no hay eras. Creá la primera.</div>'}`;
+}
+function setEraClose(id){
+  const e = byId(DB.eras, id) || {};
+  const d = e.betCloseAt ? new Date(e.betCloseAt) : new Date(Date.now() + 86400000);
+  const pad = n => String(n).padStart(2,'0');
+  const cur = d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
+  openModal(`<h3>⏳ Cierre de apuestas</h3>
+    <div class="muted" style="margin-bottom:10px">Desde esa fecha y hora nadie puede apostar en esta era hasta que subas los resultados y la abras de nuevo con "🔓 Abrir apuestas". Sirve para que nadie se entere de un resultado antes de apostar.</div>
+    <label class="f">FECHA Y HORA DE CIERRE</label><input id="ecWhen" type="datetime-local" value="${cur}">
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="doSetEraClose('${id}')">Guardar</button></div>`);
+}
+async function doSetEraClose(id){
+  const w = $('ecWhen').value;
+  if (!w) return toast('Elegí fecha y hora', true);
+  await db.collection('eras').doc(id).update({ betCloseAt: new Date(w).getTime() });
+  toast('Cierre de apuestas programado'); closeModal();
+}
+async function clearEraClose(id){
+  await db.collection('eras').doc(id).update({ betCloseAt: 0 });
+  toast('Apuestas abiertas de nuevo');
 }
 async function createEra(){
   const name = $('eraName').value.trim();
@@ -1711,6 +2095,7 @@ function adminComps(){
       <button class="btn sm ghost" onclick="renameComp('${c.id}')">Renombrar</button>
       ${c.type!=='premio' ? `<button class="btn sm" onclick="settleComp('${c.id}')">Definir campeón</button>`
                           : `<button class="btn sm" onclick="settleComp('${c.id}')">Definir ganador</button>`}
+      ${c.champion?`<button class="btn sm ghost" onclick="revertComp('${c.id}')">↩️ Revertir</button>`:''}
       <button class="btn sm ghost" onclick="snapCompOdds('${c.id}')">Guardar cuotas</button>
       <button class="btn sm danger" onclick="deleteComp('${c.id}')">Eliminar</button>
     </div>
@@ -1764,6 +2149,8 @@ async function doSettleComp(id){
       if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
     });
     winNoticesToBatch(batch, winByUser, `acertó ${c.name}`);
+    // guardo quién cobró qué, para poder revertir si se cargó mal
+    batch.update(db.collection('comps').doc(id), { settled: { at: Date.now(), payouts: winByUser } });
     await batch.commit();
     toast('Ganador definido, logro cargado y pronósticos liquidados');
     closeModal();
@@ -1816,6 +2203,7 @@ function adminMatches(){
         <span class="muted">${esc(eraName(m.eraId))}${m.date?' · '+fmtDate(m.date):''}</span>
         <span class="spacer"></span>
         ${fin?'<span class="badge b-gana">Finalizado</span>':`<button class="btn sm" onclick="finishMatch('${m.id}')">Cargar resultado</button>`}
+        ${fin?`<button class="btn sm ghost" onclick="revertMatch('${m.id}')">↩️ Revertir</button>`:''}
         <button class="btn sm danger" onclick="deleteMatch('${m.id}')">Eliminar</button>
       </div>
     </div>`;}).join('') || '<div class="card muted">Todavía no hay partidos.</div>'}`;
@@ -1884,6 +2272,8 @@ async function doFinishMatch(id){
       if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
     });
     winNoticesToBatch(batch, winByUser, `acertó ${m0.title ? '"'+m0.title+'" (' : '('}${cName(m0.teamA)} ${sA}-${sB} ${cName(m0.teamB)})`);
+    // guardo quién cobró qué, para poder revertir si se cargó mal
+    batch.update(db.collection('matches').doc(id), { settled: { at: Date.now(), payouts: winByUser } });
     await batch.commit();
     toast('Resultado cargado y pronósticos liquidados');
     closeModal();
@@ -1892,6 +2282,48 @@ async function doFinishMatch(id){
 async function deleteMatch(id){
   if (!confirm('¿Eliminar este partido? Los pronósticos asociados quedarán sin mercado.')) return;
   await db.collection('matches').doc(id).delete();
+}
+/* ---------- REVERTIR RESULTADOS (deshacer un error de carga) ---------- */
+async function revertMatch(id){
+  const m = byId(DB.matches, id);
+  if (!m || m.status !== 'finalizado') return;
+  const pay = (m.settled || {}).payouts || {};
+  const at = (m.settled || {}).at || 0;
+  const n = Object.values(pay).reduce((t,w)=>t+w, 0);
+  if (!confirm(`Se revierte el resultado ${m.scoreA}-${m.scoreB}: se devuelven ${coin(n)} entre los que cobraron y todas las apuestas del partido vuelven a estar pendientes. ¿Seguro?`)) return;
+  try {
+    const batch = db.batch();
+    DB.predictions.filter(p => p.targetId === id && p.status !== 'anulada' && (!at || p.settledAt === at))
+      .forEach(p => batch.update(db.collection('predictions').doc(p.id), { status:'pendiente', settledAt: 0 }));
+    Object.entries(pay).forEach(([u, w]) => {
+      const cur = DB.users.find(x => x.id === u);
+      if (cur && w > 0) batch.update(db.collection('users').doc(u), { coins: Math.max(0, (cur.coins||0) - w) });
+    });
+    batch.update(db.collection('matches').doc(id), { status:'programado', settled: firebase.firestore.FieldValue.delete() });
+    await batch.commit();
+    toast('Resultado revertido: las apuestas están abiertas de nuevo');
+  } catch(err){ toast('Error al revertir: ' + (err.message||err), true); }
+}
+async function revertComp(id){
+  const c = byId(DB.comps, id);
+  if (!c || !c.champion) return;
+  const pay = (c.settled || {}).payouts || {};
+  const at = (c.settled || {}).at || 0;
+  const n = Object.values(pay).reduce((t,w)=>t+w, 0);
+  if (!confirm(`Se revierte el campeón de "${c.name}": se borra el logro, se devuelven ${coin(n)} entre los que cobraron y las apuestas vuelven a estar pendientes. Ojo: si definiste un campeón más de una vez, solo se deshace el último. ¿Seguro?`)) return;
+  try {
+    const batch = db.batch();
+    DB.predictions.filter(p => p.targetId === id && p.status !== 'anulada' && (!at || p.settledAt === at))
+      .forEach(p => batch.update(db.collection('predictions').doc(p.id), { status:'pendiente', settledAt: 0 }));
+    Object.entries(pay).forEach(([u, w]) => {
+      const cur = DB.users.find(x => x.id === u);
+      if (cur && w > 0) batch.update(db.collection('users').doc(u), { coins: Math.max(0, (cur.coins||0) - w) });
+    });
+    batch.delete(db.collection('achievements').doc('comp_' + id));
+    batch.update(db.collection('comps').doc(id), { champion:'', status:'activo', settled: firebase.firestore.FieldValue.delete() });
+    await batch.commit();
+    toast('Campeón revertido: las apuestas están abiertas de nuevo');
+  } catch(err){ toast('Error al revertir: ' + (err.message||err), true); }
 }
 
 /* ---------- PAÍSES ---------- */
@@ -2068,20 +2500,30 @@ function adminNotices(){
   <div class="card" style="max-width:560px">
     <h3>📣 Publicar aviso global</h3>
     <textarea id="nText" placeholder="Texto del aviso para todos los participantes..."></textarea>
-    <br><button class="btn" onclick="publishNotice()">Publicar aviso</button>
+    <label class="f" style="margin-top:10px">IMAGEN (opcional: foto del fixture, afiche del evento, meme...)</label>
+    <input id="nImg" type="file" accept="image/*">
+    <div class="muted" style="margin:6px 0 10px">La imagen se achica sola para no pesar. Evitá fotos muy grandes: el límite de Firebase es 1 MB por aviso.</div>
+    <button class="btn" onclick="publishNotice()">Publicar aviso</button>
   </div>
   <div class="sec-title">📜 Avisos publicados</div>
   ${ns.map(n=>`<div class="notice ${n.kind==='canje'?'canje':''}">
     <div style="font-weight:700">${n.kind==='canje'?'🎁 ':''}${esc(n.text)}</div>
+    ${n.image?`<img src="${n.image}" style="max-width:100%;max-height:320px;border-radius:10px;margin-top:8px" alt="">`:''}
     <div class="n-date">${fmtDateTime(n.createdAt)} · ${esc(n.author||'')}</div>
     <button class="btn sm danger" style="margin-top:6px" onclick="delNotice('${n.id}')">Eliminar</button>
   </div>`).join('') || '<div class="muted">Sin avisos.</div>'}`;
 }
 async function publishNotice(){
   const text = $('nText').value.trim();
-  if (!text) return toast('Escribí el aviso', true);
-  await db.collection('notices').add({ kind:'admin', text, author: me.publicName, createdAt: Date.now() });
-  toast('Aviso publicado');
+  const file = $('nImg').files[0];
+  if (!text && !file) return toast('Escribí el aviso o elegí una imagen', true);
+  if (window._busyNotice) return; window._busyNotice = true; setTimeout(()=>{ window._busyNotice = false; }, 2000);
+  try {
+    const doc = { kind:'admin', text: text || '📷 (mirá la imagen)', author: me.publicName, createdAt: Date.now() };
+    if (file) doc.image = await fileToDataUrl(file, 720, .7);
+    await db.collection('notices').add(doc);
+    toast('Aviso publicado');
+  } catch(err){ toast('No se pudo publicar: ' + (err.message||err), true); }
 }
 async function delNotice(id){ await db.collection('notices').doc(id).delete(); }
 /* ---------- USUARIOS ---------- */
@@ -2256,6 +2698,113 @@ async function adminEditEvent(id){
 async function adminDelEvent(id){ if (!confirm('¿Eliminar este cartel?')) return; await db.collection('events').doc(id).delete(); }
 
 /* =====================================================================
+   ADMIN: AMBIENTE (música de fondo + partículas, lo ve todo el mundo)
+===================================================================== */
+function adminAmbience(){
+  const a = AMB || {};
+  return `
+  <div class="card" style="max-width:600px">
+    <h3>🎵 Música de fondo del menú</h3>
+    <div class="muted" style="margin-bottom:10px">Poné el <b>enlace directo</b> (URL) de un audio mp3/ogg que esté en internet (por ejemplo un enlace directo de Google Drive, un archivo en GitHub o cualquier hosting). Se reproduce en bucle para todos los jugadores hasta que la cambies. Cada jugador puede silenciarla con el botón 🔊 de la barra de arriba, pero el tema es público: lo escucha (o apaga) cada uno.</div>
+    <label class="f">ENLACE DEL AUDIO (URL)</label><input id="ambMusic" value="${esc(a.musicUrl||'')}" placeholder="https://.../tema.mp3">
+    <label class="f">NOMBRE (opcional, ej: "Tema de Navidad")</label><input id="ambMusicName" value="${esc(a.musicName||'')}" maxlength="40">
+    <div class="row" style="margin-top:10px;gap:8px">
+      <button class="btn" onclick="saveAmbience({musicUrl: $('ambMusic').value.trim(), musicName: $('ambMusicName').value.trim()})">Guardar música</button>
+      <button class="btn ghost" onclick="if(confirm('¿Quitar la música para todos?')) saveAmbience({musicUrl:'', musicName:''})">Quitar música</button>
+    </div>
+  </div>
+  <div class="card" style="max-width:600px;margin-top:12px">
+    <h3>✨ Partículas que caen</h3>
+    <div class="muted" style="margin-bottom:10px">El efecto que cae por toda la pantalla para todos. Cambialo según la fecha: nieve en Navidad, caramelos en Halloween, confeti para un evento especial. Podés dejarlo en "Sin partículas" cuando quieras.</div>
+    <label class="f">EFECTO ACTIVO</label>
+    <select id="ambParts">${PARTICLE_TYPES.map(p=>`<option value="${p[0]}" ${(a.particles||'none')===p[0]?'selected':''}>${p[1]}</option>`).join('')}</select>
+    <br><button class="btn" style="margin-top:10px" onclick="saveAmbience({particles: $('ambParts').value})">Guardar partículas</button>
+  </div>`;
+}
+async function saveAmbience(patch){
+  try {
+    await db.collection('config').doc('ambience').set(patch, { merge: true });
+    toast('Ambiente actualizado: lo ve todo el mundo');
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+
+/* =====================================================================
+   ADMIN: COSMÉTICOS (marcos de perfil y banners)
+===================================================================== */
+function adminCosmetics(){
+  const fr = DB.frames.slice().sort((a,b)=>(a.price||0)-(b.price||0));
+  const bn = DB.banners.slice().sort((a,b)=>(a.price||0)-(b.price||0));
+  return `
+  <div class="card" style="max-width:640px">
+    <h3>🖼️ Nuevo marco de perfil</h3>
+    <div class="muted" style="margin-bottom:10px">Bordes brillantes que rodean la foto del jugador. Los compra en la Tienda con monedas y son personales (solo lo ve quien lo compró y lo active).</div>
+    <input id="frName" placeholder="Nombre del marco (ej: Dorado)" style="margin-bottom:8px">
+    <input id="frPrice" type="number" min="0" placeholder="Precio en monedas (ej: 100)" style="margin-bottom:8px">
+    <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <label class="muted" style="font-size:12px">Color 1 <input id="frC1" type="color" value="#ffd54f" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      <label class="muted" style="font-size:12px">Color 2 <input id="frC2" type="color" value="#ff8f00" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+    </div>
+    <button class="btn" onclick="adminAddFrame()">Crear marco</button>
+  </div>
+  <div class="sec-title">🖼️ Marcos cargados</div>
+  ${fr.map(f=>`<div class="card" style="margin-bottom:8px">
+    <div class="row" style="flex-wrap:wrap">
+      <span class="avatar-frame" style="--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:24px;height:24px;font-size:11px">·</span></span>
+      <b>${esc(f.name)}</b><span class="badge b-gana">${f.price||0} 🪙</span>
+      <span class="spacer"></span>
+      <button class="btn sm ghost" onclick="adminEditItem('frames','${f.id}')">Editar</button>
+      <button class="btn sm danger" onclick="adminDelItem('frames','${f.id}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">Todavía no hay marcos.</div>'}
+  <div class="card" style="max-width:640px;margin-top:16px">
+    <h3>🎌 Nuevo banner de perfil</h3>
+    <div class="muted" style="margin-bottom:10px">Cartel de color que aparece arriba del perfil del jugador. También se compra en la Tienda.</div>
+    <input id="bnName" placeholder="Nombre del banner (ej: Fuego)" style="margin-bottom:8px">
+    <input id="bnPrice" type="number" min="0" placeholder="Precio en monedas (ej: 80)" style="margin-bottom:8px">
+    <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <label class="muted" style="font-size:12px">Color 1 <input id="bnC1" type="color" value="#00e676" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      <label class="muted" style="font-size:12px">Color 2 <input id="bnC2" type="color" value="#065f46" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+    </div>
+    <button class="btn" onclick="adminAddBanner()">Crear banner</button>
+  </div>
+  <div class="sec-title">🎌 Banners cargados</div>
+  ${bn.map(b=>`<div class="card" style="margin-bottom:8px">
+    <div class="row" style="flex-wrap:wrap">
+      <span style="width:56px;height:30px;border-radius:8px;display:inline-block;background:linear-gradient(115deg, ${esc(b.c1||'#00e676')}, ${esc(b.c2||'#065f46')});border:1px solid var(--line2)"></span>
+      <b>${esc(b.name)}</b><span class="badge b-gana">${b.price||0} 🪙</span>
+      <span class="spacer"></span>
+      <button class="btn sm ghost" onclick="adminEditItem('banners','${b.id}')">Editar</button>
+      <button class="btn sm danger" onclick="adminDelItem('banners','${b.id}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">Todavía no hay banners.</div>'}`;
+}
+async function adminAddFrame(){
+  const name = $('frName').value.trim(); if (!name) return toast('Poné un nombre', true);
+  const price = Math.max(0, parseInt($('frPrice').value||'0',10)||0);
+  await db.collection('frames').doc('f'+Date.now()).set({ name, price,
+    color1: $('frC1').value || '#ffd54f', color2: $('frC2').value || '#ff8f00', createdAt: Date.now() });
+  toast('Marco creado');
+}
+async function adminAddBanner(){
+  const name = $('bnName').value.trim(); if (!name) return toast('Poné un nombre', true);
+  const price = Math.max(0, parseInt($('bnPrice').value||'0',10)||0);
+  await db.collection('banners').doc('b'+Date.now()).set({ name, price,
+    c1: $('bnC1').value || '#00e676', c2: $('bnC2').value || '#065f46', createdAt: Date.now() });
+  toast('Banner creado');
+}
+async function adminEditItem(col, id){
+  const item = byId(DB[col], id); if (!item) return;
+  const name = prompt('Nombre:', item.name); if (name === null) return;
+  const price = prompt('Precio en monedas:', item.price || 0); if (price === null) return;
+  await db.collection(col).doc(id).update({ name, price: Math.max(0, parseInt(price,10)||0) });
+  toast('Actualizado');
+}
+async function adminDelItem(col, id){
+  if (!confirm('¿Eliminar este ítem? Quienes lo compraron lo conservan.')) return;
+  await db.collection(col).doc(id).delete();
+}
+
+/* =====================================================================
    ADMIN: INCENTIVOS (login diario / bonus semanal)
 ===================================================================== */
 function adminExtras(){
@@ -2289,7 +2838,7 @@ async function adminSaveLoginCfg(){
    ADMIN: COPIA DE SEGURIDAD (descargar todo / restaurar)
 ===================================================================== */
 const BACKUP_COLLECTIONS = ['users','invites','eras','comps','matches','countries','achievements',
-  'predictions','oddsHistory','rewards','redemptions','notices','themes','events','config'];
+  'predictions','oddsHistory','rewards','redemptions','notices','themes','events','frames','banners','pointBets','config'];
 function adminBackup(){
   return `
   <div class="card" style="max-width:560px">
