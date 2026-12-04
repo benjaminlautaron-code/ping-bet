@@ -1,5 +1,3 @@
-
-
 <!DOCTYPE html>
 <!--
   PING BET - App de pronósticos deportivos con moneda virtual
@@ -155,6 +153,41 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .notice.canje{border-left-color:var(--gold)}
 .notice .n-date{font-size:11px;color:var(--muted)}
 .searchbar{margin-bottom:12px}
+/* ---------- mejoras: estadísticas grandes y legibles ---------- */
+.chart-h{position:relative;height:300px;width:100%}
+.chart-box h3{font-size:16px;margin-bottom:12px;color:var(--green)}
+.kpi-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+@media(min-width:760px){.kpi-grid{grid-template-columns:repeat(3,1fr)}}
+.kpi{background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:16px 14px}
+.kpi .v{font-size:28px;font-weight:800;color:var(--green);line-height:1.1;word-break:break-word}
+.kpi .v.sm{font-size:21px}
+.kpi .l{font-size:12.5px;color:var(--muted);margin-top:6px;letter-spacing:.3px}
+.kpi .s{font-size:13px;color:var(--text);margin-top:5px;font-weight:600}
+.pos-n{color:var(--green)} .neg-n{color:var(--red)}
+.urow{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+.urow:last-child{border-bottom:0}
+.urow .nm{font-weight:800;font-size:15px}
+.urow .st{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:var(--muted);margin-top:4px}
+.urow .st b{color:var(--text)}
+/* ---------- mejoras: probabilidades y apuestas marcadas ---------- */
+.prob{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:12px}
+.prob-h{font-size:11.5px;color:var(--muted);font-weight:700;letter-spacing:.4px;margin:4px 0 6px}
+.plab{display:flex;justify-content:space-between;font-size:13px;font-weight:700;margin-bottom:5px;gap:8px}
+.plab b{color:var(--green)}
+.pbar{display:flex;height:14px;border-radius:8px;overflow:hidden;background:var(--line)}
+.pbar span{transition:width .3s}
+.pbar .pa{background:var(--green)}
+.pbar .pb{background:var(--blue)}
+.odds-btn.mine{border-color:var(--gold);background:rgba(255,213,79,.10)}
+.odds-btn.fav{box-shadow:0 0 0 2px var(--gold) inset}
+.mine-tag{font-size:11px;color:var(--gold);font-weight:800;margin-top:5px;line-height:1.3}
+.fav-tag{font-size:11px;color:var(--gold);font-weight:800;margin-bottom:3px}
+.fav-banner{background:rgba(255,213,79,.10);border:1px solid rgba(255,213,79,.35);color:var(--gold);border-radius:10px;padding:8px 12px;font-size:13.5px;font-weight:700;margin-bottom:12px}
+.chip{display:inline-block;background:var(--bg);border:1px solid var(--line2);border-radius:20px;padding:5px 11px;font-size:12.5px;font-weight:600;margin:4px 6px 0 0}
+.chip.pendiente{border-color:var(--gold);color:var(--gold)}
+.chip.ganada{border-color:var(--green);color:var(--green)}
+.chip.perdida{border-color:var(--red);color:var(--red)}
+.chip.cerca{border-color:var(--blue);color:var(--blue)}
 @media(max-width:900px){
   #sidebar{display:none}
   #bottomnav{display:flex}
@@ -241,6 +274,8 @@ const CONFIG = {
   INITIAL_COINS: 200, // monedas iniciales de cada cuenta nueva
   APP_NAME: "PING BET"
 };
+/* Si queda a 1 punto del resultado exacto, se cobra este porcentaje del premio del exacto */
+const NEAR_PCT = 0.2;
 
 /* Puntuación oficial de países */
 const POINTS = {
@@ -327,6 +362,13 @@ function matchOdds(idA, idB){
     b: Math.round(cl((1/(1-expA)) * 0.85) * 100) / 100
   };
 }
+/* Probabilidad "real" según ranking (porcentaje entero, suma 100) */
+function realProb(m){
+  const ra = ratingOf(m.teamA), rb = ratingOf(m.teamB);
+  const e = 1 / (1 + Math.pow(10, -(ra - rb) / 400));
+  const pa = Math.min(99, Math.max(1, Math.round(e * 100)));
+  return { a: pa, b: 100 - pa };
+}
 /* Cuota del resultado exacto: depende de a cuántos puntos se juega el partido */
 function exactOdds(toPoints){
   const n = Math.max(1, Math.floor(toPoints||30));
@@ -350,6 +392,69 @@ function championOddsMap(type){
 async function snapshotOdds(targetId, label, odds){
   await db.collection('oddsHistory').add({ targetId, label, odds, at: Date.now() });
 }
+/* =====================================================================
+   APUESTAS: ayudas (las anuladas desaparecen de todo)
+===================================================================== */
+const activePreds = () => DB.predictions.filter(p => p.status !== 'anulada');
+function myPreds(){ return activePreds().filter(p => p.uid === uid()); }
+const potentialOf = p => Math.round((p.stake||0) * (p.odds||0));
+function payoutOf(p){
+  if (p.status === 'ganada') return Math.round(p.stake * p.odds);
+  if (p.status === 'cerca') return Math.round(p.stake * p.odds * NEAR_PCT);
+  return 0;
+}
+/* Estadísticas de un usuario (sin contar apuestas anuladas) */
+function userStats(u){
+  const ps = activePreds().filter(p => p.uid === u.id);
+  const c = s => ps.filter(p => p.status === s).length;
+  const won = c('ganada'), lost = c('perdida'), near = c('cerca'), pend = c('pendiente');
+  const resolved = won + lost + near;
+  return {
+    tot: ps.length, pend, won, lost, near, resolved,
+    pct: resolved ? Math.round(100 * won / resolved) : 0,
+    staked: ps.reduce((t,p) => t + (p.stake||0), 0),
+    net: ps.filter(p => p.status !== 'pendiente').reduce((t,p) => t + payoutOf(p) - p.stake, 0)
+  };
+}
+/* Apuestas de la gente en un partido (por monto apostado). El exacto cuenta para el ganador que predice. */
+function crowdMatch(m){
+  let a = 0, b = 0, n = 0;
+  activePreds().filter(p => p.targetType === 'match' && p.targetId === m.id).forEach(p => {
+    let side = p.pick;
+    if (p.pick === 'E') side = (p.pickA||0) > (p.pickB||0) ? 'A' : 'B';
+    if (side === 'A') a += p.stake; else if (side === 'B') b += p.stake; else return;
+    n++;
+  });
+  return { a, b, n };
+}
+/* Favorito(s) de la gente en campeones/premios: el país con más monedas apostadas (sin mostrar números) */
+function crowdFavorites(compId){
+  const by = {};
+  activePreds().filter(p => p.targetId === compId && (p.targetType === 'champion' || p.targetType === 'award'))
+    .forEach(p => { by[p.pick] = (by[p.pick]||0) + p.stake; });
+  const vals = Object.values(by);
+  if (!vals.length) return [];
+  const max = Math.max(...vals);
+  return Object.keys(by).filter(k => by[k] === max);
+}
+const probBar = (pa, pb) => `<div class="pbar"><span class="pa" style="width:${pa}%"></span><span class="pb" style="width:${pb}%"></span></div>`;
+/* Texto de una apuesta: elección + cuánto apostaste + cuánto puede dar / dio */
+function betChip(p){
+  let tail;
+  if (p.status === 'pendiente') tail = ` → puede dar ${coin(potentialOf(p))}`;
+  else if (p.status === 'ganada') tail = ` → ganaste ${coin(payoutOf(p))} ✅`;
+  else if (p.status === 'cerca') tail = ` → casi: cobraste ${coin(payoutOf(p))}`;
+  else tail = ' → perdida ✖';
+  return `<span class="chip ${p.status}">${esc(pickLabelOf(p))} · apostaste ${coin(p.stake)}${tail}</span>`;
+}
+const sumStake = arr => arr.reduce((s,p) => s + p.stake, 0);
+const sumPot = arr => arr.reduce((s,p) => s + potentialOf(p), 0);
+const mineTag = arr => arr.length
+  ? `<div class="mine-tag">✔ Tu apuesta<br>${coin(sumStake(arr))} → ${coin(sumPot(arr))}</div>` : '';
+const avatarHtml = (u, s) => u.photoURL
+  ? `<img class="avatar" style="width:${s}px;height:${s}px" src="${u.photoURL}">`
+  : `<span class="avatar def" style="width:${s}px;height:${s}px;font-size:${Math.round(s*0.42)}px">${esc((u.publicName||'?')[0].toUpperCase())}</span>`;
+
 /* =====================================================================
    AUTH
 ===================================================================== */
@@ -443,6 +548,11 @@ function init(){
   firebase.initializeApp(CONFIG.firebase);
   auth = firebase.auth();
   db = firebase.firestore();
+  // gráficos más grandes y legibles en celular
+  Chart.defaults.font.size = 13;
+  Chart.defaults.color = '#c9ddd0';
+  Chart.defaults.borderColor = 'rgba(255,255,255,.08)';
+  Chart.defaults.maintainAspectRatio = false;
 
   const urlCode = new URLSearchParams(location.search).get('invite');
   if (urlCode){ $('rgInvite').value = urlCode.toUpperCase(); authTab('reg'); }
@@ -574,7 +684,6 @@ function renderView(){
   if (f) f();
 }
 /* ---------- helpers de era ---------- */
-function myPreds(){ return DB.predictions.filter(p => p.uid === uid()); }
 function eraName(id){ const e = byId(DB.eras,id); return e ? e.name : 'Era eliminada'; }
 /* Eras en el orden que elegiste (▲▼ en Admin → Eras) */
 const eraClosed = id => { const e = byId(DB.eras, id); return !!(e && e.closed); };
@@ -584,8 +693,7 @@ function predStatusBadge(p){
   const m = { pendiente:'<span class="badge b-pend">Pendiente</span>',
               ganada:'<span class="badge b-gana">Ganada</span>',
               perdida:'<span class="badge b-pier">Perdida</span>',
-              cerca:'<span class="badge b-info">Casi (pago parcial)</span>',
-              anulada:'<span class="badge b-info">Anulada</span>' };
+              cerca:'<span class="badge b-info">Casi (pago parcial)</span>' };
   return m[p.status] || p.status;
 }
 function predLabel(p){
@@ -619,13 +727,12 @@ function viewHome(){
   const rk = ranking(eraFilter).slice(0,5);
   const openMatches = DB.matches.filter(m => m.status !== 'finalizado' && !eraClosed(m.eraId) && (eraFilter==='all'||m.eraId===eraFilter)).length;
   const activeComps = DB.comps.filter(c => c.status !== 'cerrado' && !eraClosed(c.eraId) && (eraFilter==='all'||c.eraId===eraFilter));
-  const resolved = myPreds().filter(p=>p.status==='ganada'||p.status==='perdida').length;
-  const aciertos = myPreds().filter(p=>p.status==='ganada').length;
+  const s = userStats(me);
   $('view').innerHTML = `
     <div class="grid g4">
-      <div class="stat"><div class="v">${myPreds().length}</div><div class="l">PRONÓSTICOS TOTALES</div></div>
-      <div class="stat"><div class="v">${aciertos}</div><div class="l">ACIERTOS</div></div>
-      <div class="stat"><div class="v">${resolved ? Math.round(100*aciertos/resolved)+'%' : '0%'}</div><div class="l">% DE ACIERTO</div></div>
+      <div class="stat"><div class="v">${s.tot}</div><div class="l">PRONÓSTICOS TOTALES</div></div>
+      <div class="stat"><div class="v">${s.won}</div><div class="l">ACIERTOS</div></div>
+      <div class="stat"><div class="v">${s.pct}%</div><div class="l">% DE ACIERTO</div></div>
       <div class="stat"><div class="v">${openMatches + activeComps.length}</div><div class="l">MERCADOS ABIERTOS</div></div>
     </div>
     <div class="sec-title">📣 Tablón de avisos</div>
@@ -643,7 +750,7 @@ function viewHome(){
       </div>
       <div class="card"><h3>🎯 Tus últimos pronósticos</h3>
         ${preds.length ? preds.map(p=>`<div class="list-item">
-          <div style="flex:1"><b style="font-size:13.5px">${predLabel(p)}</b><br><span class="muted">${esc(pickLabelOf(p))} · cuota ${p.odds} · ${coin(p.stake)}</span></div>
+          <div style="flex:1"><b style="font-size:13.5px">${predLabel(p)}</b><br>${betChip(p)}</div>
           ${predStatusBadge(p)}</div>`).join('')
           : '<div class="muted">Todavía no hiciste pronósticos. ¡Andá a Pronósticos!</div>'}
       </div>
@@ -682,7 +789,21 @@ function predictMatches(){
     const odds = m.odds || matchOdds(m.teamA, m.teamB);
     const locked = !fin && eraClosed(m.eraId);
     const mine = myByMatch[m.id] || [];
+    const mineA = mine.filter(p=>p.pick==='A'), mineB = mine.filter(p=>p.pick==='B');
     const toPts = m.toPoints || 30;
+    const rp = realProb(m), cr = crowdMatch(m);
+    const tot = cr.a + cr.b;
+    const ca = tot ? Math.round(100 * cr.a / tot) : 0, cb = tot ? 100 - ca : 0;
+    const probBlock = (fin || locked) ? '' : `<div class="prob">
+        <div class="prob-h">📊 PROBABILIDAD SEGÚN EL RANKING</div>
+        <div class="plab"><span>${cFlag(m.teamA)} ${esc(cName(m.teamA))} <b>${rp.a}%</b></span><span><b>${rp.b}%</b> ${esc(cName(m.teamB))} ${cFlag(m.teamB)}</span></div>
+        ${probBar(rp.a, rp.b)}
+        <div class="prob-h" style="margin-top:12px">👥 SEGÚN LAS APUESTAS DE LA GENTE</div>
+        ${cr.n ? `<div class="plab"><span>${cFlag(m.teamA)} ${esc(cName(m.teamA))} <b>${ca}%</b></span><span><b>${cb}%</b> ${esc(cName(m.teamB))} ${cFlag(m.teamB)}</span></div>
+          ${probBar(ca, cb)}
+          <div class="muted" style="margin-top:5px">${cr.n} apuesta${cr.n===1?'':'s'} en este partido</div>`
+          : '<div class="muted">Todavía nadie apostó en este partido.</div>'}
+      </div>`;
     return `<div class="match-card" style="margin-bottom:14px">
       <div class="row" style="margin-bottom:8px"><span class="badge b-info">${m.kind==='amistoso'?'Amistoso':'Oficial'}</span>
         <span class="badge b-gana">A ${toPts} puntos · sin empate</span>
@@ -694,13 +815,14 @@ function predictMatches(){
         <div class="vs">VS</div>
         <div class="team"><span class="fl">${cFlag(m.teamB)}</span>${esc(cName(m.teamB))}</div>
       </div>
+      ${probBlock}
       ${fin || locked ? `<div class="muted" style="text-align:center">${fin ? 'Partido finalizado' : 'Era finalizada: apuestas cerradas'}</div>`
       : `<div class="odds-row" style="grid-template-columns:1fr 1fr">
-          <button class="odds-btn" onclick="betMatch('${m.id}','A')"><div class="t">GANA ${esc(cName(m.teamA)).toUpperCase()}</div><div class="o">${odds.a}</div></button>
-          <button class="odds-btn" onclick="betMatch('${m.id}','B')"><div class="t">GANA ${esc(cName(m.teamB)).toUpperCase()}</div><div class="o">${odds.b}</div></button>
+          <button class="odds-btn ${mineA.length?'mine':''}" onclick="betMatch('${m.id}','A')"><div class="t">GANA ${esc(cName(m.teamA)).toUpperCase()}</div><div class="o">${odds.a}</div>${mineTag(mineA)}</button>
+          <button class="odds-btn ${mineB.length?'mine':''}" onclick="betMatch('${m.id}','B')"><div class="t">GANA ${esc(cName(m.teamB)).toUpperCase()}</div><div class="o">${odds.b}</div>${mineTag(mineB)}</button>
         </div>
-        <div style="margin-top:8px"><button class="btn sm ghost" onclick="exactBetModal('${m.id}')">🎯 Apostar resultado exacto (x${exactOdds(toPts)}) · si estás a 1 punto, pagan menos de la mitad</button></div>`}
-      ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(pickLabelOf(p))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
+        <div style="margin-top:8px"><button class="btn sm ghost" onclick="exactBetModal('${m.id}')">🎯 Apostar resultado exacto (x${exactOdds(toPts)}) · a 1 punto cobrás el ${Math.round(NEAR_PCT*100)}%</button></div>`}
+      ${mine.length ? `<div style="margin-top:10px"><div class="muted">Tus apuestas:</div>${mine.map(betChip).join('')}</div>`:''}
       ${mine.some(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000) ? `<div style="margin-top:8px">${mine.filter(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000).map(p=>`<button class="btn sm danger" onclick="cancelBet('${p.id}')">✖ Cancelar (${coin(p.stake)})</button>`).join(' ')}</div>`:''}
     </div>`;
   }).join('');
@@ -720,7 +842,7 @@ function exactBetModal(matchId){
     <div class="card" style="box-shadow:none;margin-bottom:14px">
       <b>${m.title ? esc(m.title) + ': ' : ''}${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}</b><br>
       <span class="muted">Se juega a <b style="color:var(--text)">${toPts} puntos</b>. Cuota exacto: <b style="color:var(--green)">x${exactOdds(toPts)}</b>.
-      Si le pegás al ganador pero tu resultado queda a 1 punto del real (arriba o abajo), se paga <b style="color:var(--gold)">menos de la mitad</b> (40% de la apuesta total).</span>
+      Si le pegás al ganador pero tu resultado queda a 1 punto del real (arriba o abajo), cobrás el <b style="color:var(--gold)">${Math.round(NEAR_PCT*100)}%</b> del premio del exacto.</span>
     </div>
     <div class="grid g2">
       <div><label class="f">PUNTOS ${esc(cName(m.teamA)).toUpperCase()}</label><input id="exA" type="number" min="0" max="${toPts}" value="0"></div>
@@ -751,7 +873,7 @@ function exactBetModal(matchId){
       title:`${m.title ? esc(m.title) + ': ' : ''}${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}` });
   });
 }
-/* Cancelar una apuesta pendiente (solo durante las primeras 24 horas) */
+/* Cancelar una apuesta pendiente (solo durante las primeras 24 horas). Después desaparece de todo. */
 async function cancelBet(id){
   const p = byId(DB.predictions, id);
   if (!p || p.uid !== uid() || p.status !== 'pendiente') return toast('Esa apuesta ya no se puede cancelar', true);
@@ -765,10 +887,23 @@ async function cancelBet(id){
     toast('Apuesta cancelada: te devolvimos las monedas');
   } catch(err){ toast('No se pudo cancelar: ' + (err.message||err), true); }
 }
+/* Botones de países para campeones / premios (marca tu apuesta y el favorito de la gente) */
+function countryButtons(c, mine, favs, oddsMap, fn){
+  return `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(112px,1fr))">
+    ${ranking('all').map(rk=>{
+      const mc = mine.filter(p=>p.pick===rk.id);
+      const isFav = favs.includes(rk.id);
+      return `<button class="odds-btn ${mc.length?'mine':''} ${isFav?'fav':''}" onclick="${fn}('${c.id}','${rk.id}')">
+        ${isFav?'<div class="fav-tag">⭐ favorito</div>':''}
+        <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div>${mineTag(mc)}</button>`;
+    }).join('')}
+  </div>`;
+}
+const favBanner = favs => favs.length
+  ? `<div class="fav-banner">⭐ Favorito de la gente: ${favs.map(id=>cFlag(id)+' '+esc(cName(id))).join(' y ')}</div>` : '';
 function predictChampions(){
   const cs = compsFiltered(['liga','mundial','finalissima']);
   if (!cs.length) return '<div class="card muted">No hay competiciones de liga/mundial/finalissima abiertas' + (eraFilter==='all'?'':' en esta era') + '.</div>';
-  const oddsMap = championOddsMap();
   const myByComp = {};
   myPreds().filter(p=>p.targetType==='champion').forEach(p => { (myByComp[p.targetId]=myByComp[p.targetId]||[]).push(p); });
   return cs.sort((a,b)=>{
@@ -779,15 +914,15 @@ function predictChampions(){
     const champ = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
     const closedC = c.status === 'cerrado' || eraClosed(c.eraId);
     const oddsMap = championOddsMap(c.type);
+    const favs = crowdFavorites(c.id);
     return `<div class="card" style="margin-bottom:14px">
       <div class="row"><h3 style="margin:0">👑 ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
         <span class="spacer"></span>${closedC ? (champ?`<span class="badge b-gana">Campeón: ${champ}</span>`:'<span class="badge b-info">Cerrada</span>') : '<span class="badge b-pend">En curso</span>'}</div>
       <div class="muted" style="margin:6px 0 12px">Cuotas por ranking histórico. Elegí el país campeón.</div>
-      ${closedC ? '<div class="muted">Apuestas cerradas.</div>' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
-        ${ranking('all').map(rk=>`<button class="odds-btn" ${c.status==='cerrado'?'disabled':''} onclick="betChampion('${c.id}','${rk.id}')">
-          <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div></button>`).join('')}
-      </div>`}
-      ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(p.pickLabel||cName(p.pick))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
+      ${favBanner(favs)}
+      ${closedC ? '<div class="muted">Apuestas cerradas.</div>' : countryButtons(c, mine, favs, oddsMap, 'betChampion')}
+      ${mine.length ? `<div style="margin-top:10px"><div class="muted">Tus apuestas:</div>${mine.map(betChip).join('')}</div>`:''}
+      ${mine.some(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000) ? `<div style="margin-top:8px">${mine.filter(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000).map(p=>`<button class="btn sm danger" onclick="cancelBet('${p.id}')">✖ Cancelar (${coin(p.stake)})</button>`).join(' ')}</div>`:''}
     </div>`;
   }).join('');
 }
@@ -800,7 +935,6 @@ function betChampion(compId, countryId){
 function predictAwards(){
   const cs = compsFiltered(['premio']);
   if (!cs.length) return '<div class="card muted">No hay premios individuales cargados' + (eraFilter==='all'?'':' en esta era') + '.</div>';
-  const oddsMap = championOddsMap();
   const myByComp = {};
   myPreds().filter(p=>p.targetType==='award').forEach(p => { (myByComp[p.targetId]=myByComp[p.targetId]||[]).push(p); });
   return cs.slice().sort((a,b)=>{
@@ -811,15 +945,15 @@ function predictAwards(){
     const win = c.champion ? `${cFlag(c.champion)} ${esc(cName(c.champion))}` : null;
     const closedA = c.status === 'cerrado' || eraClosed(c.eraId);
     const oddsMap = championOddsMap(c.type);
+    const favs = crowdFavorites(c.id);
     return `<div class="card" style="margin-bottom:14px">
       <div class="row"><h3 style="margin:0">🎖️ ${esc(c.name)}</h3><span class="badge b-info">${esc(eraName(c.eraId))}</span>
         <span class="spacer"></span>${closedA ? (win?`<span class="badge b-gana">Ganador: ${win}</span>`:'<span class="badge b-info">Cerrado</span>') : '<span class="badge b-pend">En curso</span>'}</div>
       <div class="muted" style="margin:6px 0 12px">Elegí el país cuyo jugador/representante gana el premio.</div>
-      ${closedA ? '<div class="muted">Apuestas cerradas.</div>' : `<div class="odds-row" style="grid-template-columns:repeat(auto-fill,minmax(105px,1fr))">
-        ${ranking('all').map(rk=>`<button class="odds-btn" onclick="betAward('${c.id}','${rk.id}')">
-          <div class="t">${rk.flag} ${esc(rk.name)}</div><div class="o">${oddsMap[rk.id]}</div></button>`).join('')}
-      </div>`}
-      ${mine.length ? `<div class="muted" style="margin-top:10px">Tus apuestas: ${mine.map(p=>`${esc(p.pickLabel||cName(p.pick))} x${p.odds} por ${coin(p.stake)} (${p.status})`).join(' · ')}</div>`:''}
+      ${favBanner(favs)}
+      ${closedA ? '<div class="muted">Apuestas cerradas.</div>' : countryButtons(c, mine, favs, oddsMap, 'betAward')}
+      ${mine.length ? `<div style="margin-top:10px"><div class="muted">Tus apuestas:</div>${mine.map(betChip).join('')}</div>`:''}
+      ${mine.some(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000) ? `<div style="margin-top:8px">${mine.filter(p=>p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000).map(p=>`<button class="btn sm danger" onclick="cancelBet('${p.id}')">✖ Cancelar (${coin(p.stake)})</button>`).join(' ')}</div>`:''}
     </div>`;
   }).join('');
 }
@@ -906,69 +1040,119 @@ function viewRankingInner(){
     </div>`;
   if (rk.length){
     $('view').innerHTML += `<div class="sec-title">📈 Puntos por país</div>
-      <div class="chart-box"><canvas id="chRank" height="110"></canvas></div>`;
+      <div class="chart-box"><div class="chart-h" style="height:${Math.max(260, rk.length*36+70)}px"><canvas id="chRank"></canvas></div></div>`;
     charts.rank = new Chart($('chRank'), { type:'bar',
       data:{ labels: rk.map(c=>c.flag+' '+c.name), datasets:[{ label:'Puntos', data: rk.map(c=>c.pts), backgroundColor:'#00e67688', borderColor:'#00e676', borderWidth:1 }] },
-      options:{ responsive:true, plugins:{legend:{display:false}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:10}}}, y:{ticks:{color:'#8fa99a'}} } } });
+      options:{ indexAxis:'y', plugins:{legend:{display:false}}, scales:{ x:{ticks:{precision:0}} } } });
   }
 }
 /* =====================================================================
-   VISTA: ESTADÍSTICAS
+   VISTA: ESTADÍSTICAS (grandes y legibles en celular)
 ===================================================================== */
+const chartBox = (title, id, h) => `<div class="chart-box"><h3>${title}</h3><div class="chart-h" style="height:${h||300}px"><canvas id="${id}"></canvas></div></div>`;
+const kpi = (v, l, s, cls) => `<div class="kpi"><div class="v ${cls||''}">${v}</div><div class="l">${l}</div>${s?`<div class="s">${s}</div>`:''}</div>`;
+const signed = n => (n > 0 ? '+' : '') + n.toLocaleString('es-AR');
 function viewStats(){
   const rk = ranking(eraFilter);
-  const achs = DB.achievements.filter(a => eraFilter==='all'||a.eraId===eraFilter).sort((a,b)=>a.createdAt-b.createdAt);
+  const meS = userStats(me);
+  const users = DB.users.map(u => ({ ...u, s: userStats(u) }));
+  const tot = users.reduce((t,u) => { t.coins += (u.coins||0); t.bets += u.s.tot; t.staked += u.s.staked; t.won += u.s.won; t.resolved += u.s.resolved; return t; },
+    { coins:0, bets:0, staked:0, won:0, resolved:0 });
+  const gPct = tot.resolved ? Math.round(100 * tot.won / tot.resolved) : 0;
+  let big = null;
+  activePreds().filter(p => p.status === 'ganada').forEach(p => {
+    const g = payoutOf(p) - p.stake;
+    if (!big || g > big.g) big = { g, uid: p.uid };
+  });
+  const bigUser = big ? byId(DB.users, big.uid) : null;
+  const byCoins = users.slice().sort((a,b) => (b.coins||0) - (a.coins||0));
+  const byWon = users.slice().sort((a,b) => b.s.won - a.s.won || b.s.pct - a.s.pct);
+  const byPct = users.filter(u => u.s.resolved >= 3).sort((a,b) => b.s.pct - a.s.pct || b.s.resolved - a.s.resolved);
+  const byNet = users.slice().sort((a,b) => b.s.net - a.s.net);
+  const nm = u => u ? esc(u.publicName) : '—';
   const titles = {};
   DB.achievements.forEach(a => { if (['liga','mundial','finalissima'].includes(a.type) && (eraFilter==='all'||a.eraId===eraFilter)) titles[a.countryId]=(titles[a.countryId]||0)+1; });
-  const topTitles = Object.entries(titles).sort((a,b)=>b[1]-a[1]).slice(0,8);
-  const mine = myPreds();
-  const g = mine.filter(p=>p.status==='ganada').length, pr = mine.filter(p=>p.status==='perdida').length, pe = mine.filter(p=>p.status==='pendiente').length;
-  const users = DB.users.slice().map(u=>{
-    const ps = DB.predictions.filter(p=>p.uid===u.id);
-    const res = ps.filter(p=>p.status==='ganada'||p.status==='perdida');
-    return { ...u, tot: ps.length, acc: ps.filter(p=>p.status==='ganada').length,
-             pct: res.length ? Math.round(100*ps.filter(p=>p.status==='ganada').length/res.length) : 0 };
-  }).sort((a,b)=>b.acc-a.acc || b.pct-a.pct);
+  const topTitles = Object.entries(titles).sort((a,b)=>b[1]-a[1]).slice(0,10);
+  const uh = Math.max(240, users.length * 40 + 80);
   $('view').innerHTML = `
-    <div class="grid g4">
-      <div class="stat"><div class="v">${mine.length}</div><div class="l">MIS PRONÓSTICOS</div></div>
-      <div class="stat"><div class="v">${g}</div><div class="l">GANADOS</div></div>
-      <div class="stat"><div class="v">${mine.length?Math.round(100*g/Math.max(1,g+pr))+'%':'0%'}</div><div class="l">% ACIERTO (RESUELTOS)</div></div>
-      <div class="stat"><div class="v">${achs.length}</div><div class="l">LOGROS REGISTRADOS</div></div>
+    <div class="sec-title" style="margin-top:0">🙋 Mis estadísticas</div>
+    <div class="kpi-grid">
+      ${kpi(coin(me.coins||0), 'MIS MONEDAS')}
+      ${kpi(meS.pend, 'APUESTAS ACTIVAS')}
+      ${kpi(meS.won, 'ACIERTOS', `de ${meS.resolved} resueltas`)}
+      ${kpi(meS.pct + '%', '% DE ACIERTO')}
+      ${kpi(coin(meS.staked), 'TOTAL APOSTADO')}
+      ${kpi(signed(meS.net), 'BALANCE', 'ganado − apostado (resueltas)', meS.net>=0?'':'neg-n')}
+    </div>
+    <div style="margin-top:14px">${chartBox('🎯 Mis pronósticos', 'chMine', 280)}</div>
+
+    <div class="sec-title">🌍 Estadísticas globales</div>
+    <div class="kpi-grid">
+      ${kpi(users.length, 'PARTICIPANTES')}
+      ${kpi(coin(tot.coins), 'MONEDAS EN JUEGO')}
+      ${kpi(tot.bets, 'APUESTAS TOTALES')}
+      ${kpi(coin(tot.staked), 'TOTAL APOSTADO')}
+      ${kpi(gPct + '%', '% DE ACIERTO GLOBAL', `${tot.won} de ${tot.resolved} resueltas`)}
+      ${kpi(big ? coin(big.g) : '—', 'MAYOR PREMIO', big ? nm(bigUser) : 'todavía nadie ganó', 'sm')}
+    </div>
+    <div class="sec-title">🏅 Líderes</div>
+    <div class="kpi-grid">
+      ${kpi(nm(byCoins[0]), '💰 MÁS MONEDAS', byCoins[0] ? coin(byCoins[0].coins||0) : '', 'sm')}
+      ${kpi(nm(byWon[0] && byWon[0].s.won ? byWon[0] : null), '🎯 MÁS ACIERTOS', byWon[0] && byWon[0].s.won ? byWon[0].s.won + ' aciertos' : '', 'sm')}
+      ${kpi(nm(byPct[0]), '📊 MEJOR % (mín. 3)', byPct[0] ? byPct[0].s.pct + '%' : 'hacen falta 3 resueltas', 'sm')}
+      ${kpi(nm(byNet[0] && byNet[0].s.resolved ? byNet[0] : null), '📈 MEJOR BALANCE', byNet[0] && byNet[0].s.resolved ? signed(byNet[0].s.net) + ' monedas' : '', 'sm')}
     </div>
     <div class="grid g2" style="margin-top:14px">
-      <div class="chart-box"><h3 style="color:var(--green);font-size:14px;margin-bottom:8px">🎯 Mis pronósticos</h3><canvas id="chMine" height="180"></canvas></div>
-      <div class="chart-box"><h3 style="color:var(--green);font-size:14px;margin-bottom:8px">🏅 Títulos por país (top 8)</h3><canvas id="chTitles" height="180"></canvas></div>
+      ${chartBox('💰 Monedas por participante', 'chCoins', uh)}
+      ${chartBox('✅ Aciertos y fallos por participante', 'chHits', uh)}
     </div>
-    <div class="sec-title">📈 Evolución de puntos</div>
+    <div class="sec-title">👥 Participantes</div>
     <div class="card">
-      <label class="f">PAÍS</label>
-      <select id="evCountry" onchange="drawEvolution()" style="max-width:300px">
-        ${rk.map(c=>`<option value="${c.id}">${c.flag} ${esc(c.name)}</option>`).join('')}
-      </select>
-      <div class="chart-box" style="margin-top:12px"><canvas id="chEvo" height="120"></canvas></div>
+      ${byCoins.map((u,i)=>`<div class="urow">
+        <span class="pos ${i<3?'top':''}">#${i+1}</span>${avatarHtml(u, 42)}
+        <div style="flex:1;min-width:0"><div class="nm">${esc(u.publicName)}</div>
+          <div class="st">
+            <span>🪙 <b>${(u.coins||0).toLocaleString('es-AR')}</b></span>
+            <span>🎯 <b>${u.s.won}</b>/${u.s.resolved} (<b>${u.s.pct}%</b>)</span>
+            <span>apuestas <b>${u.s.tot}</b></span>
+            <span>apostado <b>${u.s.staked.toLocaleString('es-AR')}</b></span>
+            <span>balance <b class="${u.s.net>=0?'pos-n':'neg-n'}">${signed(u.s.net)}</b></span>
+          </div></div>
+      </div>`).join('') || '<div class="muted">Sin participantes.</div>'}
+    </div>
+
+    <div class="sec-title">🏆 Países</div>
+    <div class="grid g2">
+      ${chartBox('🏅 Títulos por país (top 10)', 'chTitles', Math.max(260, topTitles.length*38+80))}
+      <div class="chart-box"><h3>📈 Evolución de puntos</h3>
+        <select id="evCountry" onchange="drawEvolution()" style="width:100%;margin-bottom:10px">
+          ${rk.map(c=>`<option value="${c.id}">${c.flag} ${esc(c.name)}</option>`).join('')}
+        </select>
+        <div class="chart-h"><canvas id="chEvo"></canvas></div>
+      </div>
     </div>
     <div class="sec-title">💹 Evolución de cuotas</div>
-    <div class="card">
-      <label class="f">MERCADO</label>
-      <select id="oddsMarket" onchange="drawOddsEvo()" style="max-width:300px">
-        ${oddsMarketOptions()}
-      </select>
-      <div class="chart-box" style="margin-top:12px"><canvas id="chOdds" height="120"></canvas></div>
-    </div>
-    <div class="sec-title">👥 Ranking de participantes</div>
-    <div class="card"><div class="tbl-wrap"><table>
-      <tr><th>#</th><th>Participante</th><th>Pronósticos</th><th>Aciertos</th><th>% acierto</th><th>Monedas</th></tr>
-      ${users.map((u,i)=>`<tr><td class="pos ${i<3?'top':''}">${i+1}</td>
-        <td>${u.photoURL?`<img class="avatar" style="width:26px;height:26px" src="${u.photoURL}">`:`<span class="avatar def" style="width:26px;height:26px;display:inline-flex;font-size:12px">${esc((u.publicName||'?')[0].toUpperCase())}</span>`} ${esc(u.publicName)}</td>
-        <td>${u.tot}</td><td>${u.acc}</td><td>${u.pct}%</td><td>${coin(u.coins||0)}</td></tr>`).join('')}
-    </table></div></div>`;
+    <div class="chart-box">
+      <select id="oddsMarket" onchange="drawOddsEvo()" style="width:100%;margin-bottom:10px">${oddsMarketOptions()}</select>
+      <div class="chart-h"><canvas id="chOdds"></canvas></div>
+    </div>`;
   charts.mine = new Chart($('chMine'), { type:'doughnut',
-    data:{ labels:['Ganadas','Perdidas','Pendientes'], datasets:[{ data:[g,pr,pe], backgroundColor:['#00e676','#ff5252','#ffd54f'], borderWidth:0 }] },
-    options:{ plugins:{legend:{labels:{color:'#e9f6ef'}}} } });
+    data:{ labels:['Ganadas','Casi','Perdidas','Pendientes'],
+      datasets:[{ data:[meS.won, meS.near, meS.lost, meS.pend], backgroundColor:['#00e676','#4fc3f7','#ff5252','#ffd54f'], borderWidth:0 }] },
+    options:{ cutout:'60%', plugins:{legend:{position:'bottom', labels:{font:{size:14}, padding:14}}} } });
+  charts.coins = new Chart($('chCoins'), { type:'bar',
+    data:{ labels: byCoins.map(u=>u.publicName), datasets:[{ label:'Monedas', data: byCoins.map(u=>u.coins||0), backgroundColor:'#ffd54f99', borderColor:'#ffd54f', borderWidth:1 }] },
+    options:{ indexAxis:'y', plugins:{legend:{display:false}}, scales:{ x:{beginAtZero:true} } } });
+  const hitsOrder = users.slice().sort((a,b)=>b.s.won-a.s.won);
+  charts.hits = new Chart($('chHits'), { type:'bar',
+    data:{ labels: hitsOrder.map(u=>u.publicName), datasets:[
+      { label:'Ganadas', data: hitsOrder.map(u=>u.s.won), backgroundColor:'#00e676' },
+      { label:'Casi', data: hitsOrder.map(u=>u.s.near), backgroundColor:'#4fc3f7' },
+      { label:'Perdidas', data: hitsOrder.map(u=>u.s.lost), backgroundColor:'#ff5252' } ] },
+    options:{ indexAxis:'y', plugins:{legend:{position:'bottom'}}, scales:{ x:{stacked:true, ticks:{precision:0}}, y:{stacked:true} } } });
   charts.titles = new Chart($('chTitles'), { type:'bar',
-    data:{ labels: topTitles.map(x=>cFlag(x[0])+' '+cName(x[0])), datasets:[{ label:'Títulos', data: topTitles.map(x=>x[1]), backgroundColor:'#ffd54f88', borderColor:'#ffd54f', borderWidth:1 }] },
-    options:{ plugins:{legend:{display:false}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:10}}}, y:{ticks:{color:'#8fa99a'},precision:0} } } });
+    data:{ labels: topTitles.map(x=>cFlag(x[0])+' '+cName(x[0])), datasets:[{ label:'Títulos', data: topTitles.map(x=>x[1]), backgroundColor:'#ffd54f99', borderColor:'#ffd54f', borderWidth:1 }] },
+    options:{ indexAxis:'y', plugins:{legend:{display:false}}, scales:{ x:{beginAtZero:true, ticks:{precision:0}} } } });
   drawEvolution(); drawOddsEvo();
 }
 function oddsMarketOptions(){
@@ -983,20 +1167,20 @@ function drawEvolution(){
   let acc = 0; const pts = achs.map(a=>(acc+=a.points,a.pts=acc,a));
   charts.evo = new Chart($('chEvo'), { type:'line',
     data:{ labels: pts.map(a=>POINT_LABELS[a.type]?POINT_LABELS[a.type].split(' (')[0]+' · '+eraName(a.eraId):a.label||a.type),
-      datasets:[{ label:'Puntos acumulados', data: pts.map(a=>a.pts), borderColor:'#00e676', backgroundColor:'#00e67622', fill:true, tension:.3 }] },
-    options:{ plugins:{legend:{labels:{color:'#e9f6ef'}}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:9},maxRotation:40}}, y:{ticks:{color:'#8fa99a'}} } } });
+      datasets:[{ label:'Puntos acumulados', data: pts.map(a=>a.pts), borderColor:'#00e676', backgroundColor:'#00e67622', fill:true, tension:.3, pointRadius:4 }] },
+    options:{ plugins:{legend:{display:false}}, scales:{ x:{ticks:{font:{size:10},maxRotation:50}} } } });
 }
 function drawOddsEvo(){
   const mid = $('oddsMarket') && $('oddsMarket').value; if (!mid) return;
   if (charts.odds) charts.odds.destroy();
   const hist = DB.oddsHistory.filter(h=>h.targetId===mid).sort((a,b)=>a.at-b.at);
   const labels = hist.map(h=>fmtDateTime(h.at));
-  const mk = (key,lbl,color) => ({ label:lbl, data:hist.map(h=>h.odds?h.odds[key]:null), borderColor:color, backgroundColor:color+'22', tension:.3, spanGaps:true });
-  const isMatch = !!byId(DB.matches, mid);
-  const ds = isMatch ? [mk('a','Gana A','#00e676'), mk('d','Empate','#ffd54f'), mk('b','Gana B','#4fc3f7')]
-                     : [mk('fav','Cuota favorito','#00e676')];
+  const mk = (key,lbl,color) => ({ label:lbl, data:hist.map(h=>h.odds?h.odds[key]:null), borderColor:color, backgroundColor:color+'22', tension:.3, spanGaps:true, pointRadius:4 });
+  const m = byId(DB.matches, mid);
+  const ds = m ? [mk('a','Gana '+cName(m.teamA),'#00e676'), mk('b','Gana '+cName(m.teamB),'#4fc3f7')]
+               : [mk('fav','Cuota favorito','#00e676')];
   charts.odds = new Chart($('chOdds'), { type:'line', data:{ labels, datasets: ds },
-    options:{ plugins:{legend:{labels:{color:'#e9f6ef'}}}, scales:{ x:{ticks:{color:'#8fa99a',font:{size:9},maxRotation:40}}, y:{ticks:{color:'#8fa99a'}} } } });
+    options:{ plugins:{legend:{position:'bottom'}}, scales:{ x:{ticks:{font:{size:10},maxRotation:50}} } } });
 }
 /* =====================================================================
    VISTA: TIENDA
@@ -1056,6 +1240,8 @@ async function doRedeem(rid){
 function viewProfile(){
   const preds = myPreds().sort((a,b)=>b.createdAt-a.createdAt);
   const reds = DB.redemptions.filter(r=>r.uid===uid()).sort((a,b)=>b.createdAt-a.createdAt);
+  const prize = p => p.status==='pendiente' ? `puede dar ${coin(potentialOf(p))}`
+    : p.status==='perdida' ? '—' : `cobraste ${coin(payoutOf(p))}`;
   $('view').innerHTML = `
     <div class="card">
       <div class="row" style="gap:16px">
@@ -1077,11 +1263,11 @@ function viewProfile(){
     </div>
     <div class="sec-title">🎯 Historial de pronósticos</div>
     <div class="card"><div class="tbl-wrap"><table>
-      <tr><th>Fecha</th><th>Pronóstico</th><th>Elección</th><th>Cuota</th><th>Apuesta</th><th>Estado</th><th></th></tr>
+      <tr><th>Fecha</th><th>Pronóstico</th><th>Elección</th><th>Cuota</th><th>Apuesta</th><th>Premio</th><th>Estado</th><th></th></tr>
       ${preds.length ? preds.map(p=>`<tr><td class="muted">${fmtDate(p.createdAt)}</td><td>${predLabel(p)}</td>
-        <td>${esc(pickLabelOf(p))}</td><td>${p.odds}</td><td>${coin(p.stake)}</td><td>${predStatusBadge(p)}</td>
+        <td>${esc(pickLabelOf(p))}</td><td>${p.odds}</td><td>${coin(p.stake)}</td><td>${prize(p)}</td><td>${predStatusBadge(p)}</td>
         <td>${p.status==='pendiente' && (Date.now()-(p.createdAt||0)) <= 24*3600*1000 ? `<button class="btn sm danger" onclick="cancelBet('${p.id}')">✖ Cancelar</button>` : ''}</td></tr>`).join('')
-        : '<tr><td colspan="7" class="muted">Sin pronósticos todavía.</td></tr>'}
+        : '<tr><td colspan="8" class="muted">Sin pronósticos todavía.</td></tr>'}
     </table></div></div>
     <div class="sec-title">📜 Historial de canjes</div>
     <div class="card">
@@ -1419,7 +1605,7 @@ function finishMatch(id){
       <div><label class="f">PUNTOS ${esc(cName(m.teamA)).toUpperCase()}</label><input id="fsA" type="number" min="0" value="0"></div>
       <div><label class="f">PUNTOS ${esc(cName(m.teamB)).toUpperCase()}</label><input id="fsB" type="number" min="0" value="0"></div>
     </div>
-    <p class="muted" style="margin-top:10px">⚠️ Se juega a ${m.toPoints||30} puntos y NO puede haber empate: el de más puntos gana. Las apuestas al resultado exacto pagan x${exactOdds(m.toPoints||30)}; si quedaron a 1 punto del real, pagan el 40%.</p>
+    <p class="muted" style="margin-top:10px">⚠️ Se juega a ${m.toPoints||30} puntos y NO puede haber empate: el de más puntos gana. Las apuestas al resultado exacto pagan x${exactOdds(m.toPoints||30)}; si quedaron a 1 punto del real, pagan el ${Math.round(NEAR_PCT*100)}% de ese premio.</p>
     ${preds.length?`<p class="muted">Se liquidan ${preds.length} pronósticos pendientes automáticamente.</p>`:''}
     <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
     <button class="btn" onclick="doFinishMatch('${id}')">Finalizar partido</button></div>`);
@@ -1442,7 +1628,7 @@ async function doFinishMatch(id){
       let st = 'perdida', pay = 0;
       if (p.pick === 'E'){
         if (p.pickA === sA && p.pickB === sB){ st = 'ganada'; pay = Math.round(p.stake * p.odds); }
-        else if (Math.abs((p.pickA||0)-sA) <= 1 && Math.abs((p.pickB||0)-sB) <= 1){ st = 'cerca'; pay = Math.round(p.stake * p.odds * 0.4); }
+        else if (Math.abs((p.pickA||0)-sA) <= 1 && Math.abs((p.pickB||0)-sB) <= 1){ st = 'cerca'; pay = Math.round(p.stake * p.odds * NEAR_PCT); }
       } else if (p.pick === result){ st = 'ganada'; pay = Math.round(p.stake * p.odds); }
       batch.update(db.collection('predictions').doc(p.id), { status: st, settledAt: Date.now() });
       if (pay > 0) winByUser[p.uid] = (winByUser[p.uid]||0) + pay;
@@ -1657,7 +1843,7 @@ function adminUsers(){
   return `
   <div class="sec-title" style="margin-top:0">👥 Usuarios (${us.length})</div>
   ${us.map(u=>{
-    const ps = DB.predictions.filter(p=>p.uid===u.id);
+    const ps = activePreds().filter(p=>p.uid===u.id);
     return `<div class="card" style="margin-bottom:8px">
       <div class="row">
         ${u.photoURL?`<img class="avatar" src="${u.photoURL}">`:`<div class="avatar def">${esc((u.publicName||'?')[0].toUpperCase())}</div>`}
@@ -1722,4 +1908,3 @@ window.addEventListener('DOMContentLoaded', init);
 </script>
 </body>
 </html>
-
