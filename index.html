@@ -1,6 +1,7 @@
 
 
 
+
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -192,6 +193,9 @@ tr:hover td{background:rgba(255,255,255,.02)}
 #view{padding-bottom:calc(100px + env(safe-area-inset-bottom))}
 #fxCanvas{position:fixed;inset:0;pointer-events:none;z-index:80;display:none}
 .avatar-frame{display:inline-block;line-height:0;border-radius:50%;background:conic-gradient(from 20deg, var(--fc1), var(--fc2), var(--fc1), var(--fc2), var(--fc1));box-shadow:0 0 10px color-mix(in srgb, var(--fc1) 60%, transparent)}
+/* Marco de imagen: se dibuja ENCIMA de la foto y sobresale, sin recortar */
+.avatar-framed{position:relative;display:inline-block;line-height:0}
+.avatar-frame-img{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:145%;height:145%;object-fit:contain;pointer-events:none;z-index:2}
 .profile-banner{height:110px;background-size:cover;background-position:center;border-radius:var(--r) var(--r) 0 0}
 .medal-card{text-align:center;padding:10px 6px;border:1px solid var(--line);border-radius:12px;cursor:pointer;background:var(--panel)}
 .medal-card.off{opacity:.38;cursor:default;filter:grayscale(1)}
@@ -471,9 +475,10 @@ const avatarHtml = (u, s) => {
     : `<span class="avatar def" style="width:${s}px;height:${s}px;font-size:${Math.round(s*0.42)}px">${esc((u.publicName||'?')[0].toUpperCase())}</span>`;
   const fr = u && u.activeFrame ? byId(DB.frames, u.activeFrame) : null;
   if (!fr) return inner;
+  // marco de imagen: la imagen va encima de la foto y sobresale (sin recortar)
+  if (fr.image) return `<span class="avatar-framed">${inner}<img class="avatar-frame-img" src="${fr.image}" alt=""></span>`;
   const pad = Math.max(2, Math.round(s*0.07));
-  const st = fr.image ? `background:url('${fr.image}') center/cover` : `--fc1:${esc(fr.color1||'#ffd54f')};--fc2:${esc(fr.color2||'#ff8f00')}`;
-  return `<span class="avatar-frame" style="${st};padding:${pad}px">${inner}</span>`;
+  return `<span class="avatar-frame" style="--fc1:${esc(fr.color1||'#ffd54f')};--fc2:${esc(fr.color2||'#ff8f00')};padding:${pad}px">${inner}</span>`;
 };
 /* Perfil público de otro jugador (solo para ver) */
 function openProfile(id){
@@ -1731,7 +1736,9 @@ function viewShop(){
       <div class="muted" style="margin-bottom:12px">Bordes brillantes que rodean tu foto en toda la app. Se ven en tu perfil y cuando otros entran a verte.</div>
       ${(me.activeFrame)?`<div class="list-item"><div style="flex:1"><b>Sin marco</b><br><span class="muted">Tu foto normal, sin borde</span></div><button class="btn sm ghost" onclick="setActiveCosmetic('frames','')">Quitar marco</button></div>`:''}
       ${DB.frames.slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(f=>`<div class="list-item">
-        <span class="avatar-frame" style="${f.image?`background:url('${f.image}') center/cover`:`--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')}`};padding:3px"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span></span>
+        ${f.image
+          ? `<span class="avatar-framed"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span><img class="avatar-frame-img" src="${f.image}" alt=""></span>`
+          : `<span class="avatar-frame" style="--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span></span>`}
         <div style="flex:1"><b>${esc(f.name)}</b> ${me.activeFrame===f.id?'<span class="badge b-gana">En uso</span>':(me.frames||[]).includes(f.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(f.price||0)>0?'Cuesta '+coin(f.price):'Gratis'}</span></div>
         ${me.activeFrame===f.id?'':`<button class="btn sm ${(me.frames||[]).includes(f.id)?'ghost':''}" onclick="buyCosmetic('frames','${f.id}')">${(me.frames||[]).includes(f.id)?'Usar':'Comprar'}</button>`}
       </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay marcos. El administrador puede crearlos en Admin → Cosméticos.</div>'}
@@ -2775,7 +2782,9 @@ function adminCosmetics(){
   <div class="sec-title">🖼️ Marcos cargados</div>
   ${fr.map(f=>`<div class="card" style="margin-bottom:8px">
     <div class="row" style="flex-wrap:wrap">
-      <span class="avatar-frame" style="${f.image?`background:url('${f.image}') center/cover`:`--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')}`};padding:3px"><span class="avatar def" style="width:24px;height:24px;font-size:11px">·</span></span>
+      ${f.image
+        ? `<span class="avatar-framed"><span class="avatar def" style="width:24px;height:24px;font-size:11px">·</span><img class="avatar-frame-img" src="${f.image}" alt=""></span>`
+        : `<span class="avatar-frame" style="--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:24px;height:24px;font-size:11px">·</span></span>`}
       <b>${esc(f.name)}</b><span class="badge b-gana">${f.price||0} 🪙</span>
       <span class="spacer"></span>
       <button class="btn sm ghost" onclick="adminEditItem('frames','${f.id}')">Editar</button>
