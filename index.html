@@ -868,7 +868,8 @@ function exactBetModal(matchId){
     const a = Math.max(0, Math.min(toPts, Math.floor(+$('exA').value||0)));
     const b = Math.max(0, Math.min(toPts, Math.floor(+$('exB').value||0)));
     if (a === b) return toast('No puede ser empate: tiene que haber un ganador', true);
-    betModal({ targetType:'match', targetId:m.id, pick:'E', pickLabel:`Exacto ${a}-${b}`, pickA:a, pickB:b,
+    // apuesta directo con las monedas de ESTA ventana (antes abría otra ventana y las pedía de nuevo)
+    placeBet({ targetType:'match', targetId:m.id, pick:'E', pickLabel:`Exacto ${a}-${b}`, pickA:a, pickB:b,
       odds: exactOdds(toPts),
       title:`${m.title ? esc(m.title) + ': ' : ''}${cFlag(m.teamA)} ${cName(m.teamA)} vs ${cName(m.teamB)} ${cFlag(m.teamB)}` });
   });
@@ -979,6 +980,9 @@ function betModal(bet){
   });
 }
 async function placeBet(bet){
+  if (window._busyBet) return;           // evita apostar dos veces si tocás dos veces
+  window._busyBet = true;
+  setTimeout(()=>{ window._busyBet = false; }, 1500);
   const stake = Math.floor(+$('betStake').value || 0);
   if (stake < 1) return toast('La apuesta mínima es 1 moneda', true);
   if (stake > (me.coins||0)) return toast('No tenés suficientes monedas', true);
