@@ -1,9 +1,3 @@
-<!DOCTYPE html>
-<!--
-  PING BET - App de pronósticos deportivos con moneda virtual
-  Un solo archivo: HTML + CSS + JS. PWA instalable. Firebase.
--->
-<html lang="es">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -188,6 +182,11 @@ tr:hover td{background:rgba(255,255,255,.02)}
 .chip.ganada{border-color:var(--green);color:var(--green)}
 .chip.perdida{border-color:var(--red);color:var(--red)}
 .chip.cerca{border-color:var(--blue);color:var(--blue)}
+.dot{display:inline-block;width:14px;height:14px;border-radius:50%;flex:none;border:1px solid rgba(255,255,255,.25)}
+.event-banner{border-radius:14px;padding:14px 16px;margin-bottom:14px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,.55);box-shadow:0 6px 18px rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.14)}
+.event-banner .eb-name{font-weight:800;font-size:1.15rem;letter-spacing:.3px}
+.event-banner .eb-count{font-family:var(--mono,monospace);font-weight:800;font-size:1.25rem;margin-top:4px}
+.event-banner .eb-small{font-size:.78rem;opacity:.85;margin-top:2px}
 @media(max-width:900px){
   #sidebar{display:none}
   #bottomnav{display:flex}
@@ -243,6 +242,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
     <div id="topbar">
       <h2 id="viewTitle">Inicio</h2>
       <select id="eraSelect" class="hidden" style="width:auto;min-width:150px" onchange="setEraFilter(this.value)"></select>
+      <div class="coins" id="bellBtn" style="cursor:pointer" onclick="openNotifPanel()">🔔<span class="badge b-pier" id="bellCount" style="margin-left:5px;display:none">0</span></div>
       <div class="coins" id="coinsChip">🪙 0</div>
     </div>
     <section id="view"></section>
@@ -598,9 +598,15 @@ function startListeners(myUid){
   on('users','users'); on('eras','eras'); on('comps','comps'); on('matches','matches');
   on('countries','countries'); on('achievements','achievements'); on('predictions','predictions');
   on('oddsHistory','oddsHistory'); on('rewards','rewards'); on('redemptions','redemptions');
-  on('notices','notices'); on('invites','invites');
+  on('notices','notices'); on('invites','invites'); on('themes','themes'); on('events','events');
+  // config de incentivos (plus diario y bonus semanal, editados por el admin)
+  authUnsub.push(db.collection('config').doc('login').onSnapshot(s => {
+    LOGIN_CFG = { ...LOGIN_DEF, ...(s.exists ? s.data() : {}) };
+    refreshSoon();
+  }, e => console.warn('config', e.message)));
   authUnsub.push(db.collection('users').doc(myUid).onSnapshot(s => {
     me = s.exists ? { id: s.id, ...s.data() } : null;
+    if (me){ applyTheme(); claimLoginBonus(); }
     refreshSoon();
   }));
   // snapshot diario de cuotas: lo guarda el primero que abre la app cada día
@@ -625,6 +631,202 @@ async function autoOddsSnapshots(){
   for (const j of jobs){
     try { await db.collection('oddsHistory').doc(j.id).set({ targetId: j.targetId, label: j.label, odds: j.odds, at: Date.now() }); } catch(e){}
   }
+}
+/* =====================================================================
+   INCENTIVOS: inicio de sesión diario y racha (config editable por el admin)
+===================================================================== */
+const LOGIN_DEF = { dailyPlus: 2, weeklyBonus: 15 };
+let LOGIN_CFG = LOGIN_DEF;
+let _loginClaimed = false;
+async function claimLoginBonus(){
+  if (_loginClaimed || !me || !uid()) return;
+  _loginClaimed = true;
+  const day = t => new Date(t).toISOString().slice(0,10);
+  const today = day(Date.now());
+  if (me.lastLoginDay === today) return;
+  const streak = me.lastLoginDay === day(Date.now()-86400000) ? (me.loginStreak||0)+1 : 1;
+  const weekly = (streak > 0 && streak % 7 === 0) ? (LOGIN_CFG.weeklyBonus||0) : 0;
+  const gain = (LOGIN_CFG.dailyPlus||0) + weekly;
+  if (gain <= 0){
+    try { await db.collection('users').doc(uid()).update({ loginStreak: streak, lastLoginDay: today, lastLoginAt: Date.now() }); } catch(e){}
+    return;
+  }
+  try {
+    await db.collection('users').doc(uid()).update({ coins: (me.coins||0)+gain,
+      loginStreak: streak, lastLoginDay: today, lastLoginAt: Date.now() });
+    toast(`🔥 Racha de ${streak} día${streak>1?'s':''}: +${gain} monedas${weekly?' (bonus semanal incluido)':''}`);
+  } catch(e){}
+}
+/* =====================================================================
+   NOTIFICACIONES: campanita con lo nuevo + notificación del sistema
+===================================================================== */
+const seenTs = () => +(localStorage.getItem('pb_seen')||0);
+function markSeen(){ localStorage.setItem('pb_seen', String(Date.now())); renderChrome(); }
+function buildNotifications(){
+  const items = [];
+  DB.notices.forEach(n => items.push({ t:n.createdAt||0, ic: n.kind==='canje'?'🎁':'📣', txt:n.text }));
+  activePreds().filter(p => p.status==='ganada' || p.status==='cerca').forEach(p =>
+    items.push({ t:p.settledAt||p.createdAt||0, ic:'🎉', txt:`Acertaste: ${predLabel(p)} · cobraste ${coin(payoutOf(p))}` }));
+  DB.redemptions.filter(r => r.uid===uid() && r.status!=='pendiente').forEach(r =>
+    items.push({ t:r.updatedAt||r.createdAt||0, ic:'📦', txt:`Tu canje "${r.rewardName}" quedó ${r.status==='entregada'?'entregado':'rechazado (monedas devueltas)'}` }));
+  return items.sort((a,b)=>b.t-a.t).slice(0,30);
+}
+const unreadCount = () => buildNotifications().filter(i => i.t > seenTs()).length;
+let _lastUnread = -1;
+function checkSystemNotification(){
+  const uc = unreadCount();
+  if (_lastUnread >= 0 && uc > _lastUnread && document.hidden && 'Notification' in window && Notification.permission === 'granted'){
+    const latest = buildNotifications()[0];
+    try { new Notification('PING BET', { body: latest ? latest.txt : 'Novedades en la app' }); } catch(e){}
+  }
+  _lastUnread = uc;
+}
+function openNotifPanel(){
+  const items = buildNotifications();
+  const unread = items.filter(i => i.t > seenTs()).length;
+  openModal(`<h3>🔔 Novedades ${unread?`<span class="badge b-pier">${unread} nuevas</span>`:''}</h3>
+    ${items.length ? items.map(i=>`<div class="list-item" style="${i.t>seenTs()?'background:rgba(0,230,118,.06);border-radius:8px':''}">
+      <div style="font-size:20px">${i.ic}</div>
+      <div style="flex:1"><span style="font-size:13.5px">${esc(i.txt)}</span><br><span class="muted" style="font-size:11px">${fmtDateTime(i.t)}</span></div>
+    </div>`).join('') : '<div class="muted">Todavía no hay novedades.</div>'}
+    <div class="actions">
+      ${('Notification' in window) && Notification.permission === 'default' ? '<button class="btn ghost sm" onclick="askNotifyPermission()">Activar avisos del celular</button>' : ''}
+      <button class="btn" onclick="markSeen();closeModal()">Marcar todo leído</button>
+    </div>`);
+}
+function askNotifyPermission(){
+  if (!('Notification' in window)) return toast('Tu navegador no soporta avisos', true);
+  Notification.requestPermission().then(p => {
+    if (p === 'granted') toast('¡Listo! Te avisamos cuando pase algo, aunque tengas la app en segundo plano');
+    closeModal();
+  });
+}
+/* =====================================================================
+   TEMAS DEL HUD (comprables con monedas, definidos por el admin)
+===================================================================== */
+function applyTheme(){
+  const t = (me && me.activeTheme) ? byId(DB.themes, me.activeTheme) : null;
+  const r = document.documentElement.style;
+  if (!t){
+    ['--green','--green-d','--green-soft','--bg','--panel','--panel2'].forEach(v => r.removeProperty(v));
+    return;
+  }
+  const a = t.accent || '#00e676';
+  r.setProperty('--green', a);
+  r.setProperty('--green-d', `color-mix(in srgb, ${a} 70%, black)`);
+  r.setProperty('--green-soft', `color-mix(in srgb, ${a} 14%, transparent)`);
+  if (t.bg) r.setProperty('--bg', t.bg);
+  if (t.panel) { r.setProperty('--panel', t.panel); r.setProperty('--panel2', `color-mix(in srgb, ${t.panel} 70%, white)`); }
+}
+const themeOwned = id => !!(me && (me.themes||[]).includes(id));
+async function buyTheme(id){
+  if (id === '__default__'){
+    try { await db.collection('users').doc(uid()).update({ activeTheme: '' }); applyTheme(); toast('Volviste al tema clásico'); }
+    catch(e){ toast('No se pudo cambiar: '+(e.message||e), true); }
+    return;
+  }
+  const t = byId(DB.themes, id);
+  if (!t) return;
+  if (themeOwned(id)){
+    try { await db.collection('users').doc(uid()).update({ activeTheme: id }); applyTheme(); toast(`Tema "${t.name}" activado`); }
+    catch(e){ toast('No se pudo activar: '+(e.message||e), true); }
+    return;
+  }
+  if ((me.coins||0) < (t.price||0)) return toast('No te alcanzan las monedas para este tema', true);
+  if (!confirm(`¿Comprar el tema "${t.name}" por ${coin(t.price||0)}?`)) return;
+  try {
+    await db.collection('users').doc(uid()).update({ coins: (me.coins||0)-(t.price||0),
+      themes: firebase.firestore.FieldValue.arrayUnion(id), activeTheme: id });
+    toast('¡Tema comprado y activado!'); applyTheme();
+  } catch(e){ toast('No se pudo comprar: '+(e.message||e), true); }
+}
+/* =====================================================================
+   MEDALLAS Y RACHA DEL PERFIL (se calculan solas)
+===================================================================== */
+function myMedals(){
+  const st = userStats(me);
+  const m = [];
+  if (st.won >= 1) m.push(['🥉','Primera victoria']);
+  if (st.won >= 10) m.push(['🎯','10 aciertos']);
+  if (st.won >= 25) m.push(['🥇','25 aciertos']);
+  if (st.tot >= 50) m.push(['💯','50 pronósticos']);
+  if (st.tot >= 200) m.push(['🧠','200 pronósticos']);
+  if ((me.loginStreak||0) >= 7) m.push(['🔥','7 días seguidos']);
+  if ((me.loginStreak||0) >= 30) m.push(['🌋','30 días seguidos']);
+  const rank = DB.users.slice().map(u=>({ id:u.id, acc:userStats(u).won })).sort((a,b)=>b.acc-a.acc);
+  if (rank.length && rank[0].id === uid() && rank[0].acc > 0) m.push(['👑','Nº1 en aciertos']);
+  const rich = DB.users.slice().sort((a,b)=>(b.coins||0)-(a.coins||0))[0];
+  if (rich && rich.id === uid()) m.push(['🐋','Mayor fortuna']);
+  if (DB.redemptions.some(r=>r.uid===uid() && r.status==='entregada')) m.push(['🛍️','Primer premio canjeado']);
+  if (DB.predictions.some(p=>p.uid===uid() && p.targetType==='match' && p.pick==='E' && p.status==='ganada')) m.push(['🔮','Resultado exacto']);
+  return m;
+}
+/* =====================================================================
+   CARTEL DE EVENTO ACTIVO en Pronósticos (nombre + cuenta regresiva)
+===================================================================== */
+let evTimer = null;
+const activeEvents = () => DB.events.filter(e => e.active !== false).sort((a,b)=>(a.targetAt||0)-(b.targetAt||0));
+function eventBanners(){
+  const evs = activeEvents();
+  if (!evs.length) return '';
+  const html = evs.map(e=>{
+    const c1 = e.color1 || '#00e676', c2 = e.color2 || '#04140b';
+    return `<div class="event-banner" style="background:linear-gradient(115deg, ${c1}, ${c2})">
+      <div class="eb-name">🏟️ ${esc(e.name)}</div>
+      <div class="eb-count" id="ebc_${e.id}"></div>
+    </div>`;
+  }).join('');
+  setTimeout(tickEventBanners, 0);
+  if (evTimer) clearInterval(evTimer);
+  evTimer = setInterval(tickEventBanners, 1000);
+  return html;
+}
+function tickEventBanners(){
+  activeEvents().forEach(e => {
+    const el = $('ebc_'+e.id);
+    if (!el) return;
+    const left = (e.targetAt||0) - Date.now();
+    if (!e.targetAt){ el.textContent = 'Evento activo'; return; }
+    if (left <= 0){ el.textContent = '🚨 ¡ES AHORA!'; return; }
+    const d = Math.floor(left/86400000), h = Math.floor(left%86400000/3600000),
+          mnt = Math.floor(left%3600000/60000), s = Math.floor(left%60000/1000);
+    el.textContent = (d ? d+'d ' : '') + String(h).padStart(2,'0')+':'+String(mnt).padStart(2,'0')+':'+String(s).padStart(2,'0') + ' para el evento';
+  });
+}
+/* =====================================================================
+   AVISOS AUTOMÁTICOS: resumen de era y ganancias de los jugadores
+===================================================================== */
+async function publishEraSummary(id){
+  try {
+    const e = byId(DB.eras, id);
+    if (!e) return;
+    const lines = [];
+    const top = ranking(id).slice(0,3);
+    if (top.length) lines.push('Podio: ' + top.map((c,i)=>`${i+1}º ${c.flag||''} ${c.name} (${c.pts} pts)`).join(' · '));
+    const champs = DB.comps.filter(c=>c.eraId===id && c.champion).map(c=>`${cFlag(c.champion)} ${cName(c.champion)} (${c.name})`);
+    if (champs.length) lines.push('Campeones: ' + champs.join(', '));
+    const byU = {};
+    DB.predictions.filter(p=>p.eraId===id).forEach(p=>{
+      const s = byU[p.uid] = byU[p.uid] || { t:0, g:0 };
+      s.t++; if (p.status==='ganada' || p.status==='cerca') s.g++;
+    });
+    const best = Object.entries(byU).map(([u,s])=>({ u, ...s })).sort((a,b)=>b.g-a.g || b.t-a.t)[0];
+    if (best && best.g > 0){
+      const bn = (byId(DB.users,best.u)||{}).publicName;
+      if (bn) lines.push(`Mejor pronosticador: ${bn} (${best.g} aciertos en ${best.t} apuestas)`);
+    }
+    await db.collection('notices').add({ kind:'admin',
+      text:`🏁 Fin de la era "${e.name}" — ${lines.join(' · ')}`, author:'PING BET', createdAt: Date.now() });
+  } catch(err){}
+}
+/* Aviso por cada ganador de un mercado (lo llama el admin al liquidar) */
+function winNoticesToBatch(batch, winByUser, text){
+  Object.entries(winByUser).forEach(([u,w]) => {
+    if (w <= 0) return;
+    const un = (byId(DB.users,u)||{}).publicName;
+    if (un) batch.set(db.collection('notices').doc(),
+      { kind:'admin', text:`🎉 ${un} ${text} y ganó ${coin(w)}`, author:'PING BET', createdAt: Date.now() });
+  });
 }
 /* ---------- chrome (nav, topbar, era select) ---------- */
 const NAV = [
@@ -651,6 +853,10 @@ function renderChrome(){
                  : `<div class="avatar def" style="width:34px;height:34px">${esc((me.publicName||'?')[0].toUpperCase())}</div>`) +
     `<div><div class="nm">${esc(me.publicName)}</div><div class="rl">${isAdmin()?'Administrador':'Participante'}</div></div>`;
   $('coinsChip').textContent = '🪙 ' + (me.coins||0).toLocaleString('es-AR');
+  const uc = unreadCount();
+  const bc = $('bellCount');
+  if (bc){ bc.textContent = uc; bc.style.display = uc ? 'inline-block' : 'none'; }
+  checkSystemNotification();
   const opts = ['<option value="all">🌍 Histórico (todas las eras)</option>']
     .concat(sortedEras().map(e =>
       `<option value="${e.id}" ${eraFilter===e.id?'selected':''}>${esc(e.name)}</option>`));
@@ -679,6 +885,7 @@ function refreshSoon(){
 }
 function renderView(){
   Object.values(charts).forEach(c => c.destroy()); charts = {};
+  if (evTimer){ clearInterval(evTimer); evTimer = null; }
   const f = { home:viewHome, predict:viewPredict, ranking:viewRanking, stats:viewStats,
               shop:viewShop, profile:viewProfile, admin:viewAdmin }[activeView];
   if (f) f();
@@ -767,10 +974,11 @@ function viewPredict(){
   if (t === 'partidos') body = predictMatches();
   if (t === 'campeones') body = predictChampions();
   if (t === 'premios') body = predictAwards();
-  $('view').innerHTML = `
+  $('view').innerHTML = `${eventBanners()}
     <div class="tabs" style="max-width:520px;margin-bottom:16px">
       ${tabs.map(x=>`<button class="${t===x?'on':''}" onclick="viewPredict.tab='${x}';renderView()">${x[0].toUpperCase()+x.slice(1)}</button>`).join('')}
     </div>${body}`;
+  tickEventBanners();
 }
 function matchesFiltered(){ return DB.matches.filter(m => eraFilter==='all' || m.eraId===eraFilter); }
 function compsFiltered(types){
@@ -1203,6 +1411,20 @@ function viewShop(){
         <button class="btn sm" ${me.coins<r.cost?'disabled':''} onclick="redeem('${r.id}')">Canjear</button>
       </div>`).join('') : '<div class="muted">El administrador todavía no cargó recompensas.</div>'}
     </div>
+    <div class="sec-title">🎨 Temas del HUD</div>
+    <div class="card">
+      <div class="muted" style="margin-bottom:12px">Personalizá los colores de la app. Los temas los define el administrador y se compran con monedas (una vez comprados, son tuyos para siempre).</div>
+      <div class="list-item">
+        <div class="row" style="gap:4px">${['#00e676','#070b09','#0f1712'].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${c};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</div>
+        <div style="flex:1"><b>Clásico verde</b> ${(!me.activeTheme)?'<span class="badge b-gana">En uso</span>':''}<br><span class="muted">Gratis · el tema original de PING BET</span></div>
+        ${me.activeTheme?'<button class="btn sm ghost" onclick="buyTheme(\'__default__\')">Usar</button>':'<span class="badge b-gana">En uso</span>'}
+      </div>
+      ${DB.themes.slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(t=>`<div class="list-item">
+        <div class="row" style="gap:4px">${[t.accent||'#00e676', t.bg||'#070b09', t.panel||'#0f1712'].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${esc(c)};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</div>
+        <div style="flex:1"><b>${esc(t.name)}</b> ${me.activeTheme===t.id?'<span class="badge b-gana">En uso</span>':themeOwned(t.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(t.price||0)>0?'Cuesta '+coin(t.price):'Gratis'}</span></div>
+        ${me.activeTheme===t.id?'':`<button class="btn sm ${themeOwned(t.id)?'ghost':''}" onclick="buyTheme('${t.id}')">${themeOwned(t.id)?'Usar':'Comprar'}</button>`}
+      </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay temas custom. El administrador puede crearlos en Admin → Temas.</div>'}
+    </div>
     <div class="sec-title">📜 Historial de canjes</div>
     <div class="card">
       ${myReds.length ? myReds.map(r=>`<div class="list-item">
@@ -1258,6 +1480,19 @@ function viewProfile(){
         </div>
         <div class="stat" style="min-width:120px"><div class="v">${coin(me.coins||0)}</div><div class="l">MONEDAS</div></div>
       </div>
+      <div class="row" style="margin-top:12px;gap:8px">
+        <span class="chip pendiente">🔥 Racha: ${(me.loginStreak||0)} día${(me.loginStreak||0)===1?'':'s'} seguidos</span>
+        <span class="chip pendiente">🎯 ${userStats(me).won} aciertos</span>
+        <span class="chip pendiente">📊 ${userStats(me).pct}% de acierto</span>
+      </div>
+    </div>
+    <div class="sec-title">🏅 Tus medallas</div>
+    <div class="card">
+      <div class="row" style="gap:10px">
+        ${myMedals().map(([ic,lb])=>`<div class="stat" style="text-align:center;min-width:110px;flex:1;max-width:170px">
+          <div style="font-size:30px">${ic}</div><div class="l" style="margin-top:6px">${esc(lb)}</div></div>`).join('')}
+      </div>
+      ${myMedals().length ? '' : '<div class="muted">Todavía no tenés medallas: ganá tu primera apuesta, sumá aciertos o mantené la racha diaria para desbloquearlas.</div>'}
     </div>
     <div class="sec-title">✏️ Editar perfil</div>
     <div class="card" style="max-width:480px">
@@ -1296,7 +1531,7 @@ async function saveProfile(){
 const ADMIN_TABS = [
   ['eras','Eras'],['comps','Competiciones'],['matches','Partidos'],['countries','Países'],
   ['ach','Logros y premios'],['shop','Tienda'],['reds','Canjes'],['notices','Avisos'],
-  ['users','Usuarios'],['invites','Invitaciones']
+  ['users','Usuarios'],['invites','Invitaciones'],['themes','Temas'],['events','Eventos'],['extras','Incentivos']
 ];
 function viewAdmin(){
   if (!isAdmin()){ $('view').innerHTML = '<div class="card muted">Sección exclusiva del administrador.</div>'; return; }
@@ -1306,7 +1541,8 @@ function viewAdmin(){
   </div>`;
   const f = { eras:adminEras, comps:adminComps, matches:adminMatches, countries:adminCountries,
               ach:adminAch, shop:adminShop, reds:adminReds, notices:adminNotices,
-              users:adminUsers, invites:adminInvites }[viewAdmin.tab];
+              users:adminUsers, invites:adminInvites, themes:adminThemes, events:adminEvents,
+              extras:adminExtras }[viewAdmin.tab];
   $('view').innerHTML = tabsHtml + f();
 }
 const eraOpts = sel => sortedEras()
@@ -1379,7 +1615,10 @@ async function doRename(col, id){
   await db.collection(col).doc(id).update({ name: v });
   toast('Nombre actualizado'); closeModal();
 }
-async function toggleEraClosed(id, closed){ await db.collection('eras').doc(id).update({ closed }); }
+async function toggleEraClosed(id, closed){
+  await db.collection('eras').doc(id).update({ closed });
+  if (closed){ await publishEraSummary(id); toast('Era finalizada: se publicó el resumen en el tablón de avisos'); }
+}
 async function moveEra(id, dir){
   const list = sortedEras();
   const i = list.findIndex(e=>e.id===id), j = i + dir;
@@ -1522,6 +1761,7 @@ async function doSettleComp(id){
       const cur = DB.users.find(x=>x.id===u);
       if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
     });
+    winNoticesToBatch(batch, winByUser, `acertó ${c.name}`);
     await batch.commit();
     toast('Ganador definido, logro cargado y pronósticos liquidados');
     closeModal();
@@ -1641,6 +1881,7 @@ async function doFinishMatch(id){
       const cur = DB.users.find(x=>x.id===u);
       if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
     });
+    winNoticesToBatch(batch, winByUser, `acertó ${m0.title ? '"'+m0.title+'" (' : '('}${cName(m0.teamA)} ${sA}-${sB} ${cName(m0.teamB)})`);
     await batch.commit();
     toast('Resultado cargado y pronósticos liquidados');
     closeModal();
@@ -1904,6 +2145,143 @@ function copyInvite(code){
   else prompt('Copiá el enlace:', link);
 }
 async function delInvite(code){ if (!confirm('¿Eliminar esta invitación?')) return; await db.collection('invites').doc(code).delete(); }
+
+/* =====================================================================
+   ADMIN: TEMAS DEL HUD
+===================================================================== */
+function adminThemes(){
+  const list = DB.themes.slice().sort((a,b)=>(a.price||0)-(b.price||0));
+  return `
+  <div class="card" style="max-width:640px">
+    <h3>🎨 Nuevo tema</h3>
+    <div class="muted" style="margin-bottom:10px">Los temas son colores que los jugadores compran con monedas y aplican a toda la app (HUD). El tema "Clásico" es el predeterminado y es gratis.</div>
+    <input id="thName" placeholder="Nombre del tema (ej: Fuego)" style="margin-bottom:8px">
+    <input id="thPrice" type="number" min="0" placeholder="Precio en monedas (ej: 150)" style="margin-bottom:8px">
+    <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <label class="muted" style="font-size:12px">Color principal <input id="thAccent" type="color" value="#22c55e" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      <label class="muted" style="font-size:12px">Color de fondo <input id="thBg" type="color" value="#0a0f0a" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      <label class="muted" style="font-size:12px">Color de paneles <input id="thPanel" type="color" value="#111711" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+    </div>
+    <button class="btn" onclick="adminAddTheme()">Crear tema</button>
+  </div>
+  <div class="sec-title">🎨 Temas cargados</div>
+  ${list.map(t=>`<div class="card" style="margin-bottom:8px">
+    <div class="row" style="flex-wrap:wrap">
+      <span class="dot" style="background:${esc(t.accent||'#22c55e')}"></span>
+      <b>${esc(t.name)}</b>
+      <span class="badge b-gana">${t.price||0} 🪙</span>
+      <span class="muted">fondo ${esc(t.bg||'-')} · panel ${esc(t.panel||'-')}</span>
+      <span class="spacer"></span>
+      <button class="btn sm ghost" onclick="adminEditTheme('${esc(t.id)}')">Editar</button>
+      <button class="btn sm danger" onclick="adminDelTheme('${esc(t.id)}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">No hay temas cargados todavía.</div>'}`;
+}
+async function adminAddTheme(){
+  const name = $('thName').value; const price = Math.max(0, parseInt($('thPrice').value||'0',10)||0);
+  if (!name) return toast('Poné un nombre');
+  await db.collection('themes').doc('t'+Date.now()).set({
+    name, price, accent: $('thAccent').value||'#22c55e', bg: $('thBg').value||'#0a0f0a', panel: $('thPanel').value||'#111711', createdAt: Date.now()
+  });
+  toast('Tema creado');
+}
+async function adminEditTheme(id){
+  const t = byId(DB.themes, id); if (!t) return;
+  const name = prompt('Nombre:', t.name); if (name===null) return;
+  const price = prompt('Precio en monedas:', t.price||0); if (price===null) return;
+  await db.collection('themes').doc(id).update({ name, price: Math.max(0, parseInt(price,10)||0) });
+  toast('Tema actualizado');
+}
+async function adminDelTheme(id){
+  const t = byId(DB.themes, id); if (!t) return;
+  if (!confirm('¿Eliminar el tema "'+t.name+'"? Quienes lo compraron lo conservan pero vuelve al Clásico.')) return;
+  await db.collection('themes').doc(id).delete(); toast('Tema eliminado');
+}
+
+/* =====================================================================
+   ADMIN: EVENTOS (cartel con cuenta regresiva)
+===================================================================== */
+function adminEvents(){
+  const list = DB.events.slice().sort((a,b)=>(a.targetAt||0)-(b.targetAt||0));
+  return `
+  <div class="card" style="max-width:640px">
+    <h3>📣 Nuevo cartel de evento</h3>
+    <div class="muted" style="margin-bottom:10px">El cartel aparece arriba de la pantalla de Pronósticos para todos, con cuenta regresiva al día y hora que elijas. Podés tener varios activos.</div>
+    <input id="evName" placeholder="Nombre del evento (ej: ⚽ Mundial 2 - Semifinales)" style="margin-bottom:8px">
+    <label class="muted" style="font-size:12px;display:block;margin-bottom:8px">Termina el (fecha y hora)
+      <input id="evWhen" type="datetime-local" style="margin-left:8px">
+    </label>
+    <div class="row" style="gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <label class="muted" style="font-size:12px">Color 1 <input id="evC1" type="color" value="#22c55e" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      <label class="muted" style="font-size:12px">Color 2 <input id="evC2" type="color" value="#065f46" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+    </div>
+    <button class="btn" onclick="adminAddEvent()">Crear cartel</button>
+  </div>
+  <div class="sec-title">📣 Carteles</div>
+  ${list.map(e=>`<div class="card" style="margin-bottom:8px">
+    <div class="row" style="flex-wrap:wrap">
+      <span class="dot" style="background:${esc(e.color1||'#22c55e')}"></span>
+      <b>${esc(e.name)}</b>
+      <span class="muted">${e.targetAt?fmtDateTime(e.targetAt):'sin fecha'}</span>
+      ${e.active?'<span class="badge b-gana">Activo</span>':'<span class="badge b-pier">Oculto</span>'}
+      <span class="spacer"></span>
+      <button class="btn sm ghost" onclick="adminToggleEvent('${esc(e.id)}')">${e.active?'Ocultar':'Activar'}</button>
+      <button class="btn sm ghost" onclick="adminEditEvent('${esc(e.id)}')">Cambiar fecha</button>
+      <button class="btn sm danger" onclick="adminDelEvent('${esc(e.id)}')">Eliminar</button>
+    </div>
+  </div>`).join('') || '<div class="card muted">No hay carteles. Si no creás ninguno, los jugadores ven la pantalla normal.</div>'}`;
+}
+async function adminAddEvent(){
+  const name = $('evName').value; if (!name) return toast('Poné un nombre');
+  const w = $('evWhen').value; if (!w) return toast('Poné fecha y hora');
+  await db.collection('events').doc('e'+Date.now()).set({
+    name, targetAt: new Date(w).getTime(), active: true,
+    color1: $('evC1').value||'#22c55e', color2: $('evC2').value||'#065f46', createdAt: Date.now()
+  });
+  toast('Cartel creado');
+}
+async function adminToggleEvent(id){ const e = byId(DB.events, id); if (!e) return; await db.collection('events').doc(id).update({ active: !e.active }); }
+async function adminEditEvent(id){
+  const e = byId(DB.events, id); if (!e) return;
+  const d = new Date(e.targetAt||Date.now());
+  const pad = n=>String(n).padStart(2,'0');
+  const cur = d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())+'T'+pad(d.getHours())+':'+pad(d.getMinutes());
+  const w = prompt('Nueva fecha y hora (formato AAAA-MM-DDTHH:MM, hora local):', cur);
+  if (!w) return;
+  await db.collection('events').doc(id).update({ targetAt: new Date(w).getTime() });
+  toast('Fecha actualizada');
+}
+async function adminDelEvent(id){ if (!confirm('¿Eliminar este cartel?')) return; await db.collection('events').doc(id).delete(); }
+
+/* =====================================================================
+   ADMIN: INCENTIVOS (login diario / bonus semanal)
+===================================================================== */
+function adminExtras(){
+  const c = LOGIN_CFG || {};
+  return `
+  <div class="card" style="max-width:560px">
+    <h3>🎁 Incentivos por iniciar sesión</h3>
+    <div class="muted" style="margin-bottom:10px">
+      Cada jugador que entra a la app una vez por día suma racha. Al llegar al día 7 de la semana recibe el bonus semanal.
+      Cambiá los valores y tocá Guardar. El plus diario chico tiene un tope de 50 monedas por reglas de Firebase.
+    </div>
+    <label class="muted" style="font-size:13px;display:block;margin-bottom:8px">Plus diario chico (monedas, actual: ${c.dailyPlus!=null?c.dailyPlus:2})
+      <input id="cfgDaily" type="number" min="0" max="50" value="${c.dailyPlus!=null?c.dailyPlus:2}" style="margin-left:8px;width:100px">
+    </label>
+    <label class="muted" style="font-size:13px;display:block;margin-bottom:12px">Bonus semanal (día 7, monedas, actual: ${c.weeklyBonus!=null?c.weeklyBonus:15})
+      <input id="cfgWeekly" type="number" min="0" value="${c.weeklyBonus!=null?c.weeklyBonus:15}" style="margin-left:8px;width:100px">
+    </label>
+    <button class="btn" onclick="adminSaveLoginCfg()">Guardar incentivos</button>
+  </div>`;
+}
+async function adminSaveLoginCfg(){
+  const daily = Math.max(0, Math.min(50, parseInt($('cfgDaily').value||'0',10)||0));
+  const weekly = Math.max(0, parseInt($('cfgWeekly').value||'0',10)||0);
+  try {
+    await db.collection('config').doc('login').set({ dailyPlus: daily, weeklyBonus: weekly, updatedAt: Date.now() });
+    toast('Incentivos guardados');
+  } catch(err){ toast('Error al guardar: '+err.message); }
+}
 
 /* =====================================================================
    ARRANCAR
