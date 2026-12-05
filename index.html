@@ -5,6 +5,8 @@
 
 
 
+
+
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -709,7 +711,7 @@ async function autoOddsSnapshots(){
 /* =====================================================================
    INCENTIVOS: inicio de sesión diario y racha (config editable por el admin)
 ===================================================================== */
-const LOGIN_DEF = { dailyPlus: 2, weeklyBonus: 15 };
+const LOGIN_DEF = { dailyPlus: 2, weeklyBonus: 15, pointMult: 2, pointMultNear: 1 };
 let LOGIN_CFG = LOGIN_DEF;
 let _loginClaimed = false;
 async function claimLoginBonus(){
@@ -728,8 +730,24 @@ async function claimLoginBonus(){
   try {
     await db.collection('users').doc(uid()).update({ coins: (me.coins||0)+gain,
       loginStreak: streak, lastLoginDay: today, lastLoginAt: Date.now() });
-    toast(`🔥 Racha de ${streak} día${streak>1?'s':''}: +${gain} monedas${weekly?' (bonus semanal incluido)':''}`);
+    showDailyReward(streak, gain, weekly);
   } catch(e){}
+}
+/* Mini menú que aparece la primera vez que entrás cada día */
+function showDailyReward(streak, gain, weekly){
+  const dayOf = ((streak - 1) % 7) + 1;   // día de la semana de racha (1 a 7)
+  const dots = [1,2,3,4,5,6,7].map(i => `<span style="display:inline-block;width:34px;height:34px;line-height:34px;border-radius:50%;margin:3px;text-align:center;font-weight:800;font-size:13px;
+      background:${i <= dayOf ? 'var(--green)' : 'var(--panel2)'};color:${i <= dayOf ? '#04140b' : 'var(--muted)'}">${i<=dayOf?'🔥':i}</span>`).join('');
+  openModal(`<h3>🎁 ¡Recompensa diaria!</h3>
+    <div style="text-align:center;padding:6px 0">
+      <div style="font-size:52px;line-height:1">🔥</div>
+      <div style="margin-top:8px">Racha de <b>${streak} día${streak>1?'s':''}</b> seguidos entrando a la app</div>
+      <div style="font-size:34px;font-weight:800;color:var(--green);margin:8px 0">+${gain} 🪙</div>
+      ${weekly ? `<div class="badge b-gana" style="font-size:14px">¡Bonus semanal incluido: +${weekly} 🪙 por llegar al día 7!</div>` : ''}
+      <div style="margin-top:14px">${dots}</div>
+      <div class="muted" style="font-size:12px;margin-top:4px">Semana de racha: día ${dayOf} de 7${dayOf<7?` · te faltan ${7-dayOf} para el bonus`:''}</div>
+    </div>
+    <div class="actions"><button class="btn" onclick="closeModal()">¡Genial!</button></div>`);
 }
 /* =====================================================================
    NOTIFICACIONES: campanita con lo nuevo + notificación del sistema
@@ -1450,21 +1468,26 @@ async function placeBet(bet){
    carga el admin por era, no con el ranking)
 ===================================================================== */
 const PLAYER_ATTRS = [['AGL','Agilidad'],['FRZ','Fuerza'],['DFZ','Defensa'],['RMT','Remate'],['PRC','Precisión'],['SAQ','Saque']];
-/* stats de un jugador sumando eras (eraFilter 'all' = todas) */
-function playerEraStats(p, eraFilter){
+/* stats del jugador: UN solo set de valores (lo edita el admin y queda,
+   corresponde a la era más reciente). Compatibilidad: si el doc viejo
+   guardaba stats por era, las suma. */
+function playerEraStats(p){
   const r = { pjA:0, pfA:0, pcA:0, pjO:0, pfO:0, pcO:0 };
-  Object.entries(p.stats || {}).forEach(([eid, s]) => {
-    if (eraFilter !== 'all' && eid !== eraFilter) return;
+  let flat = false;
+  ['pjA','pfA','pcA','pjO','pfO','pcO'].forEach(k => { if (p[k] != null){ r[k] += (p[k]||0); flat = true; } });
+  if (!flat) Object.entries(p.stats || {}).forEach(([eid, s]) => {
     ['pjA','pfA','pcA','pjO','pfO','pcO'].forEach(k => r[k] += (s[k]||0));
   });
   return r;
 }
-const playerMade = (p, eraFilter) => { const s = playerEraStats(p, eraFilter); return s.pfA + s.pfO; };
+const playerMade = p => { const s = playerEraStats(p); return s.pfA + s.pfO; };
 function predictPoints(){
-  const eid = eraFilter !== 'all' ? eraFilter : (sortedEras()[0] || {}).id;
-  const e = byId(DB.eras, eid || '');
+  // la apuesta de puntos usa SIEMPRE la era activa (la más reciente no finalizada)
+  const e = sortedEras().find(x => !x.closed) || sortedEras()[0];
   if (!e) return '<div class="card muted">Creá una era primero.</div>';
+  const eid = e.id;
   if (!DB.players.length) return '<div class="card muted">Todavía no hay jugadores cargados. El administrador los crea en Admin → Jugadores.</div>';
+  const mult = LOGIN_CFG.pointMult || 2, multNear = LOGIN_CFG.pointMultNear || 1;
   const bets = DB.pointBets.filter(b => b.eraId === eid);
   const mine = bets.filter(b => b.uid === uid());
   const open = betsAllowed(eid);
@@ -1473,12 +1496,13 @@ function predictPoints(){
     return { name: cName(b.countryId), flag: cFlag(b.countryId) };   // apuestas viejas por país
   };
   const st = b => b.status === 'pendiente' ? '<span class="badge b-info">En juego</span>'
-    : b.status === 'ganada' ? `<span class="badge b-gana">Ganada (+${coin(b.payout||0)})</span>`
+    : b.status === 'ganada' ? `<span class="badge b-gana">¡Exacto! +${coin(b.payout||0)}</span>`
+    : b.status === 'cerca' ? `<span class="badge b-info">Casi (±2): +${coin(b.payout||0)}</span>`
     : '<span class="badge b-pier">Perdida</span>';
   return `
   <div class="card" style="max-width:600px">
-    <h3>🏁 ¿Cuántos puntos va a hacer cada jugador?</h3>
-    <div class="muted" style="margin-bottom:10px">Elegí un jugador y arriesgá cuántos puntos va a hacer (a favor, en amistosos y oficiales) durante la era <b>${esc(e.name)}</b>. Cuando el administrador liquide, por cada jugador gana quien haya pegado más cerca y se lleva el pozo (si empatan, lo reparten).</div>
+    <h3>🏁 ¿Con cuántos puntos acabará cada jugador en esta era?</h3>
+    <div class="muted" style="margin-bottom:10px">Era activa: <b>${esc(e.name)}</b>. Elegí un jugador y arriesgá con cuántos puntos acabará (los que hizo en partidos: amistosos + oficiales). Al finalizar la era se comparan con sus puntos reales: si pegás <b>exacto</b> cobrás <b>${mult}x</b> tu apuesta, si errás por <b>2 arriba o abajo</b> cobrás <b>${multNear}x</b>, y si no, la perdés.</div>
     ${!open ? `<div class="chip pendiente" style="display:block;text-align:center;margin-bottom:10px">${esc(betClosedMsg(eid))}</div>` : `
     <label class="f">JUGADOR</label><select id="pbPlayer">${DB.players.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(p=>`<option value="${p.id}">${cFlag(p.countryId)} ${esc(p.name)}</option>`).join('')}</select>
     <label class="f">¿CUÁNTOS PUNTOS VA A HACER EN LA ERA?</label><input id="pbPoints" type="number" min="0" placeholder="Ej: 120">
@@ -1516,31 +1540,29 @@ async function settlePointBets(eid){
   const e = byId(DB.eras, eid); if (!e) return;
   const bets = DB.pointBets.filter(b => b.eraId === eid && b.status === 'pendiente');
   if (!bets.length) return toast('No hay apuestas de puntos pendientes en esta era', true);
-  if (!confirm('Se liquida con los puntos que cargaste en las stats de cada jugador para esta era (amistosos + oficiales). ¿Seguro?')) return;
+  const mult = LOGIN_CFG.pointMult || 2, multNear = LOGIN_CFG.pointMultNear || 1;
+  if (!confirm(`Se compara la apuesta con los puntos reales de cada jugador (stats que cargaste: amistosos + oficiales). Exacto paga ${mult}x, errar por 2 arriba/abajo paga ${multNear}x. ¿Seguro?`)) return;
   try {
     const batch = db.batch();
-    const byPlayer = {}, pays = {};
-    bets.forEach(b => { if (b.playerId) (byPlayer[b.playerId] = byPlayer[b.playerId] || []).push(b); });
-    Object.entries(byPlayer).forEach(([pid, list]) => {
-      const p = byId(DB.players, pid);
+    const pays = {};
+    bets.forEach(b => {
+      if (!b.playerId) return;
+      const p = byId(DB.players, b.playerId);
       if (!p) return;
-      const actual = playerMade(p, eid);
-      const best = Math.min(...list.map(b => Math.abs(b.points - actual)));
-      const winners = list.filter(b => Math.abs(b.points - actual) === best);
-      const pot = list.reduce((t,b) => t + b.stake, 0);
-      const share = Math.floor(pot / winners.length);
-      winners.forEach(b => {
-        batch.update(db.collection('pointBets').doc(b.id), { status:'ganada', actual, payout: share });
-        pays[b.uid] = (pays[b.uid] || 0) + share;
-      });
-      list.filter(b => !winners.includes(b)).forEach(b => batch.update(db.collection('pointBets').doc(b.id), { status:'perdida', actual }));
+      const actual = playerMade(p);
+      const diff = Math.abs(b.points - actual);
+      const payout = diff === 0 ? Math.round(b.stake * mult)
+                   : diff <= 2 ? Math.round(b.stake * multNear) : 0;
+      const status = diff === 0 ? 'ganada' : (payout > 0 ? 'cerca' : 'perdida');
+      batch.update(db.collection('pointBets').doc(b.id), { status, actual, payout });
+      if (payout > 0) pays[b.uid] = (pays[b.uid] || 0) + payout;
     });
     Object.entries(pays).forEach(([u, w]) => {
       const cur = DB.users.find(x => x.id === u);
       if (cur && w > 0){
         batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
         batch.set(db.collection('notices').doc(), { kind:'admin',
-          text: `🏁 ${cur.publicName} pegó cerca con los puntos finales y ganó ${coin(w)}`, author:'PING BET', createdAt: Date.now() });
+          text: `🏁 ${cur.publicName} acertó los puntos finales de un jugador y cobró ${coin(w)}`, author:'PING BET', createdAt: Date.now() });
       }
     });
     await batch.commit();
@@ -1709,16 +1731,15 @@ function oddsMarketOptions(){
 ===================================================================== */
 function playersSection(){
   if (!DB.players.length) return '';
-  const scope = eraFilter === 'all' ? 'histórico (todas las eras)' : 'era ' + eraName(eraFilter);
-  const tops = DB.players.slice().map(p => ({ p, s: playerEraStats(p, eraFilter) }))
+  const tops = DB.players.slice().map(p => ({ p, s: playerEraStats(p) }))
     .sort((a,b) => (b.s.pfA+b.s.pfO) - (a.s.pfA+a.s.pfO)).slice(0, 10);
   const radarPlayers = DB.players.filter(p => p.attrs && PLAYER_ATTRS.some(a => (p.attrs[a[0]]||0) > 0));
   return `
   <div class="sec-title">⚽ Jugadores de las selecciones</div>
-  <div class="card"><div class="muted" style="margin-bottom:8px">${scope} · PJ = partidos jugados · PF = puntos hechos · PC = puntos recibidos</div>
+  <div class="card"><div class="muted" style="margin-bottom:8px">Valores vigentes (los carga el admin) · PJ = partidos jugados · PF = puntos hechos · PC = puntos recibidos</div>
   <div class="tbl-wrap"><table>
     <tr><th>Jugador</th><th>Selección</th><th>PJ ⭕</th><th>PJ ⭐</th><th>PF ⭕</th><th>PF ⭐</th><th>PC ⭕</th><th>PC ⭐</th></tr>
-    ${DB.players.slice().sort((a,b)=>playerMade(b,eraFilter)-playerMade(a,eraFilter)).map(p=>{ const s = playerEraStats(p, eraFilter);
+    ${DB.players.slice().sort((a,b)=>playerMade(b)-playerMade(a)).map(p=>{ const s = playerEraStats(p);
       return `<tr>
         <td>${p.photoURL?`<img class="avatar" style="width:26px;height:26px" src="${p.photoURL}">`:`<span class="avatar def" style="display:inline-block;width:26px;height:26px;font-size:11px;line-height:26px;text-align:center">${esc((p.name||'?')[0].toUpperCase())}</span>`} ${esc(p.name)}</td>
         <td class="muted">${cFlag(p.countryId)} ${esc(cName(p.countryId))}</td>
@@ -2500,7 +2521,7 @@ function adminPlayers(){
     <br><button class="btn" style="margin-top:10px" onclick="adminAddPlayer()">Crear jugador</button>
   </div>
   <div class="sec-title">👥 Jugadores (${ps.length})</div>
-  ${ps.map(p=>{ const s = playerEraStats(p, 'all');
+  ${ps.map(p=>{ const s = playerEraStats(p);
     return `<div class="card" style="margin-bottom:8px">
     <div class="row" style="flex-wrap:wrap">
       ${p.photoURL?`<img class="avatar" src="${p.photoURL}">`:`<div class="avatar def">${esc((p.name||'?')[0].toUpperCase())}</div>`}
@@ -2525,8 +2546,7 @@ async function adminAddPlayer(){
 async function adminDelPlayer(id){ if (!confirm('¿Eliminar este jugador? Sus stats y atributos se pierden.')) return; await db.collection('players').doc(id).delete(); }
 function adminEditPlayer(id){
   const p = byId(DB.players, id); if (!p) return;
-  const eras = sortedEras();
-  if (!eras.length) return toast('Creá una era primero', true);
+  const s = playerEraStats(p);
   openModal(`<h3>✏️ ${esc(p.name)}</h3>
     <label class="f">FOTO</label><input id="epPhoto" type="file" accept="image/*">
     <label class="f">TÍTULOS GANADOS CON LA SELECCIÓN (texto libre, ej: "Liga 1, Mundial 2")</label>
@@ -2535,28 +2555,18 @@ function adminEditPlayer(id){
     <div class="grid g2">
       ${PLAYER_ATTRS.map(a=>`<label class="muted" style="font-size:12px">${a[0]} (${a[1]}) <input id="epAttr_${a[0]}" type="number" min="0" max="100" value="${(p.attrs||{})[a[0]]||0}" style="width:70px"></label>`).join('')}
     </div>
-    <label class="f" style="margin-top:10px">PUNTOS POR ERA (cargá era por era)</label>
-    <select id="epEra" onchange="loadPlayerEraStats('${id}')">${eras.map(e=>`<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+    <label class="f" style="margin-top:10px">PUNTOS Y PARTIDOS (un solo set: va sumando y lo actualizás cuando quieras)</label>
     <div class="grid g2" style="margin-top:8px">
-      <label class="muted" style="font-size:12px">PJ amistosos <input id="epPjA" type="number" min="0" value="0" style="width:70px"></label>
-      <label class="muted" style="font-size:12px">PJ oficiales <input id="epPjO" type="number" min="0" value="0" style="width:70px"></label>
-      <label class="muted" style="font-size:12px">PF amistosos <input id="epPfA" type="number" min="0" value="0" style="width:70px"></label>
-      <label class="muted" style="font-size:12px">PF oficiales <input id="epPfO" type="number" min="0" value="0" style="width:70px"></label>
-      <label class="muted" style="font-size:12px">PC amistosos <input id="epPcA" type="number" min="0" value="0" style="width:70px"></label>
-      <label class="muted" style="font-size:12px">PC oficiales <input id="epPcO" type="number" min="0" value="0" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PJ amistosos <input id="epPjA" type="number" min="0" value="${s.pjA}" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PJ oficiales <input id="epPjO" type="number" min="0" value="${s.pjO}" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PF amistosos <input id="epPfA" type="number" min="0" value="${s.pfA}" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PF oficiales <input id="epPfO" type="number" min="0" value="${s.pfO}" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PC amistosos <input id="epPcA" type="number" min="0" value="${s.pcA}" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PC oficiales <input id="epPcO" type="number" min="0" value="${s.pcO}" style="width:70px"></label>
     </div>
-    <div class="muted" style="margin:8px 0 0">PJ = partidos jugados · PF = puntos hechos (a favor) · PC = puntos recibidos (en contra)</div>
+    <div class="muted" style="margin:8px 0 0">PJ = partidos jugados · PF = puntos hechos (a favor) · PC = puntos recibidos (en contra). No es por era: estos son los valores vigentes, los editás y listo.</div>
     <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
     <button class="btn" onclick="adminSavePlayer('${id}')">Guardar</button></div>`);
-  setTimeout(()=>loadPlayerEraStats(id), 0);
-}
-function loadPlayerEraStats(id){
-  const p = byId(DB.players, id); if (!p || !$('epEra')) return;
-  const s = (p.stats || {})[$('epEra').value] || {};
-  ['pjA','pfA','pcA','pjO','pfO','pcO'].forEach(k => {
-    const el = $('ep' + k[0].toUpperCase() + k.slice(1));
-    if (el) el.value = s[k] || 0;
-  });
 }
 async function adminSavePlayer(id){
   const p = byId(DB.players, id); if (!p) return;
@@ -2565,11 +2575,12 @@ async function adminSavePlayer(id){
     upd.attrs = {};
     PLAYER_ATTRS.forEach(a => { upd.attrs[a[0]] = Math.max(0, Math.min(100, Math.floor(+$('epAttr_'+a[0]).value || 0))); });
     if ($('epPhoto').files[0]) upd.photoURL = await fileToDataUrl($('epPhoto').files[0], 128, .72);
-    const eid = $('epEra').value;
-    upd['stats.' + eid] = {
-      pjA: Math.max(0, Math.floor(+$('epPjA').value || 0)), pfA: Math.max(0, Math.floor(+$('epPfA').value || 0)), pcA: Math.max(0, Math.floor(+$('epPcA').value || 0)),
-      pjO: Math.max(0, Math.floor(+$('epPjO').value || 0)), pfO: Math.max(0, Math.floor(+$('epPfO').value || 0)), pcO: Math.max(0, Math.floor(+$('epPcO').value || 0))
-    };
+    upd.pjA = Math.max(0, Math.floor(+$('epPjA').value || 0));
+    upd.pfA = Math.max(0, Math.floor(+$('epPfA').value || 0));
+    upd.pcA = Math.max(0, Math.floor(+$('epPcA').value || 0));
+    upd.pjO = Math.max(0, Math.floor(+$('epPjO').value || 0));
+    upd.pfO = Math.max(0, Math.floor(+$('epPfO').value || 0));
+    upd.pcO = Math.max(0, Math.floor(+$('epPcO').value || 0));
     await db.collection('players').doc(id).update(upd);
     toast('Jugador actualizado'); closeModal();
   } catch(err){ toast('Error: ' + (err.message||err), true); }
@@ -3034,14 +3045,31 @@ function adminExtras(){
       <input id="cfgWeekly" type="number" min="0" value="${c.weeklyBonus!=null?c.weeklyBonus:15}" style="margin-left:8px;width:100px">
     </label>
     <button class="btn" onclick="adminSaveLoginCfg()">Guardar incentivos</button>
+  </div>
+  <div class="card" style="max-width:560px;margin-top:12px">
+    <h3>🏁 Configuración de la apuesta de puntos</h3>
+    <div class="muted" style="margin-bottom:10px">
+      Para las apuestas de "¿con cuántos puntos acabará cada jugador en la era?". Se compara con los puntos reales del jugador cuando finalizás la era:
+      si pega <b>exacto</b> cobra su apuesta por el multiplicador de acierto; si erra por <b>2 arriba o abajo</b> cobra por el multiplicador de "casi"; si no, pierde la apuesta.
+    </div>
+    <label class="muted" style="font-size:13px;display:block;margin-bottom:8px">Multiplicador acierto EXACTO (actual: ${c.pointMult!=null?c.pointMult:2})
+      <input id="cfgMult" type="number" min="0" step="0.5" value="${c.pointMult!=null?c.pointMult:2}" style="margin-left:8px;width:100px">
+    </label>
+    <label class="muted" style="font-size:13px;display:block;margin-bottom:12px">Multiplicador CASI (±2, actual: ${c.pointMultNear!=null?c.pointMultNear:1})
+      <input id="cfgMultNear" type="number" min="0" step="0.5" value="${c.pointMultNear!=null?c.pointMultNear:1}" style="margin-left:8px;width:100px">
+    </label>
+    <button class="btn" onclick="adminSaveLoginCfg()">Guardar configuración</button>
   </div>`;
 }
 async function adminSaveLoginCfg(){
   const daily = Math.max(0, Math.min(50, parseInt($('cfgDaily').value||'0',10)||0));
   const weekly = Math.max(0, parseInt($('cfgWeekly').value||'0',10)||0);
+  const mult = Math.max(0, parseFloat($('cfgMult').value||'2')||0);
+  const multNear = Math.max(0, parseFloat($('cfgMultNear').value||'1')||0);
   try {
-    await db.collection('config').doc('login').set({ dailyPlus: daily, weeklyBonus: weekly, updatedAt: Date.now() });
-    toast('Incentivos guardados');
+    await db.collection('config').doc('login').set({ dailyPlus: daily, weeklyBonus: weekly,
+      pointMult: mult, pointMultNear: multNear, updatedAt: Date.now() });
+    toast('Configuración guardada');
   } catch(err){ toast('Error al guardar: '+err.message); }
 }
 
