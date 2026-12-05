@@ -4,6 +4,7 @@
 
 
 
+
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -1448,7 +1449,7 @@ async function placeBet(bet){
    (los puntos que se hacen en partidos: se liquidan con las stats que
    carga el admin por era, no con el ranking)
 ===================================================================== */
-const PLAYER_ATTRS = [['AGL','Agilidad'],['FRZ','Fuerza'],['DFZ','Defensa'],['RMT','Remate'],['PRC','Precisión'],['VEL','Velocidad']];
+const PLAYER_ATTRS = [['AGL','Agilidad'],['FRZ','Fuerza'],['DFZ','Defensa'],['RMT','Remate'],['PRC','Precisión'],['SAQ','Saque']];
 /* stats de un jugador sumando eras (eraFilter 'all' = todas) */
 function playerEraStats(p, eraFilter){
   const r = { pjA:0, pfA:0, pcA:0, pjO:0, pfO:0, pcO:0 };
