@@ -3,6 +3,7 @@
 
 
 
+
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -325,7 +326,7 @@ function defaultTypeFor(name){
 let auth, db;
 let me = null;
 let DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
-           predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[] };
+           predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[], players:[] };
 let activeView = 'home';
 let eraFilter = 'all';
 let charts = {};
@@ -622,7 +623,7 @@ function init(){
     Object.values(charts).forEach(c => c.destroy()); charts = {};
     if (!user){
       me = null; DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
-                        predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[] };
+                        predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[], players:[] };
       $('appScreen').classList.add('hidden');
       $('splash').classList.add('hidden');
       $('authScreen').classList.remove('hidden');
@@ -664,7 +665,7 @@ function startListeners(myUid){
     applyTheme();
     refreshSoon();
   }, e => console.warn('themes', e.message)));
-  on('frames','frames'); on('banners','banners'); on('pointBets','pointBets');
+  on('frames','frames'); on('banners','banners'); on('pointBets','pointBets'); on('players','players');
   // config de incentivos (plus diario y bonus semanal, editados por el admin)
   authUnsub.push(db.collection('config').doc('login').onSnapshot(s => {
     LOGIN_CFG = { ...LOGIN_DEF, ...(s.exists ? s.data() : {}) };
@@ -1443,40 +1444,60 @@ async function placeBet(bet){
 }
 
 /* =====================================================================
-   APUESTAS DE PUNTOS FINALES: ¿con cuántos puntos termina cada país?
+   APUESTAS DE PUNTOS FINALES: ¿cuántos puntos va a hacer cada jugador?
+   (los puntos que se hacen en partidos: se liquidan con las stats que
+   carga el admin por era, no con el ranking)
 ===================================================================== */
+const PLAYER_ATTRS = [['AGL','Agilidad'],['FRZ','Fuerza'],['DFZ','Defensa'],['RMT','Remate'],['PRC','Precisión'],['VEL','Velocidad']];
+/* stats de un jugador sumando eras (eraFilter 'all' = todas) */
+function playerEraStats(p, eraFilter){
+  const r = { pjA:0, pfA:0, pcA:0, pjO:0, pfO:0, pcO:0 };
+  Object.entries(p.stats || {}).forEach(([eid, s]) => {
+    if (eraFilter !== 'all' && eid !== eraFilter) return;
+    ['pjA','pfA','pcA','pjO','pfO','pcO'].forEach(k => r[k] += (s[k]||0));
+  });
+  return r;
+}
+const playerMade = (p, eraFilter) => { const s = playerEraStats(p, eraFilter); return s.pfA + s.pfO; };
 function predictPoints(){
   const eid = eraFilter !== 'all' ? eraFilter : (sortedEras()[0] || {}).id;
   const e = byId(DB.eras, eid || '');
   if (!e) return '<div class="card muted">Creá una era primero.</div>';
+  if (!DB.players.length) return '<div class="card muted">Todavía no hay jugadores cargados. El administrador los crea en Admin → Jugadores.</div>';
   const bets = DB.pointBets.filter(b => b.eraId === eid);
   const mine = bets.filter(b => b.uid === uid());
   const open = betsAllowed(eid);
+  const target = b => {
+    if (b.playerId){ const p = byId(DB.players, b.playerId); return p ? { name: p.name, flag: cFlag(p.countryId) } : { name:'(jugador borrado)', flag:'' }; }
+    return { name: cName(b.countryId), flag: cFlag(b.countryId) };   // apuestas viejas por país
+  };
   const st = b => b.status === 'pendiente' ? '<span class="badge b-info">En juego</span>'
     : b.status === 'ganada' ? `<span class="badge b-gana">Ganada (+${coin(b.payout||0)})</span>`
     : '<span class="badge b-pier">Perdida</span>';
   return `
   <div class="card" style="max-width:600px">
-    <h3>🏁 ¿Con cuántos puntos termina cada país?</h3>
-    <div class="muted" style="margin-bottom:10px">Elegí un país y arriesgá cuántos puntos va a tener al finalizar la era <b>${esc(e.name)}</b>. Cuando el administrador liquide, en cada país gana quien haya pegado más cerca y se lleva el pozo de ese país (si empatan, lo reparten).</div>
+    <h3>🏁 ¿Cuántos puntos va a hacer cada jugador?</h3>
+    <div class="muted" style="margin-bottom:10px">Elegí un jugador y arriesgá cuántos puntos va a hacer (a favor, en amistosos y oficiales) durante la era <b>${esc(e.name)}</b>. Cuando el administrador liquide, por cada jugador gana quien haya pegado más cerca y se lleva el pozo (si empatan, lo reparten).</div>
     ${!open ? `<div class="chip pendiente" style="display:block;text-align:center;margin-bottom:10px">${esc(betClosedMsg(eid))}</div>` : `
-    <label class="f">PAÍS</label><select id="pbCountry">${countryOpts()}</select>
-    <label class="f">¿CUÁNTOS PUNTOS VA A SACAR?</label><input id="pbPoints" type="number" min="0" placeholder="Ej: 120">
+    <label class="f">JUGADOR</label><select id="pbPlayer">${DB.players.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(p=>`<option value="${p.id}">${cFlag(p.countryId)} ${esc(p.name)}</option>`).join('')}</select>
+    <label class="f">¿CUÁNTOS PUNTOS VA A HACER EN LA ERA?</label><input id="pbPoints" type="number" min="0" placeholder="Ej: 120">
     <label class="f">MONEDAS A APOSTAR</label><input id="pbStake" type="number" min="1" value="20">
     <div class="muted" style="margin:6px 0 10px">Tenés ${coin(me.coins)}</div>
     <button class="btn" onclick="createPointBet('${eid}')">Apostar</button>`}
     ${mine.length ? `<div class="muted" style="margin-top:14px;font-size:12px">TUS APUESTAS DE PUNTOS</div>
-      ${mine.map(b=>`<div class="list-item"><div style="flex:1">${cFlag(b.countryId)} <b>${esc(cName(b.countryId))}</b>: <b>${b.points}</b> pts por ${coin(b.stake)}${b.actual!=null?`<br><span class="muted">Terminó con ${b.actual} pts</span>`:''}</div>${st(b)}</div>`).join('')}` : ''}
+      ${mine.map(b=>{ const t = target(b);
+        return `<div class="list-item"><div style="flex:1">${t.flag} <b>${esc(t.name)}</b>: <b>${b.points}</b> pts por ${coin(b.stake)}${b.actual!=null?`<br><span class="muted">Hizo ${b.actual} pts</span>`:''}</div>${st(b)}</div>`; }).join('')}` : ''}
     ${bets.filter(b=>b.uid!==uid()).length ? `<div class="muted" style="margin-top:14px;font-size:12px">LO QUE APOSTARON LOS DEMÁS</div>
-      ${bets.filter(b=>b.uid!==uid()).slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,30).map(b=>`<div class="list-item"><div style="flex:1"><b>${esc((byId(DB.users,b.uid)||{}).publicName||'?')}</b> · ${cFlag(b.countryId)} ${esc(cName(b.countryId))}</div><span class="muted"><b>${b.points}</b> pts · ${coin(b.stake)}</span></div>`).join('')}` : ''}
+      ${bets.filter(b=>b.uid!==uid()).slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,30).map(b=>{ const t = target(b);
+        return `<div class="list-item"><div style="flex:1"><b>${esc((byId(DB.users,b.uid)||{}).publicName||'?')}</b> · ${t.flag} ${esc(t.name)}</div><span class="muted"><b>${b.points}</b> pts · ${coin(b.stake)}</span></div>`; }).join('')}` : ''}
   </div>`;
 }
 async function createPointBet(eid){
   if (!betsAllowed(eid)) return toast(betClosedMsg(eid), true);
-  const countryId = $('pbCountry').value;
+  const playerId = $('pbPlayer').value;
   const points = Math.floor(+$('pbPoints').value || 0);
   const stake = Math.floor(+$('pbStake').value || 0);
-  if (!countryId) return toast('Elegí un país', true);
+  if (!playerId) return toast('Elegí un jugador', true);
   if (stake < 1) return toast('La apuesta mínima es 1 moneda', true);
   if (stake > (me.coins||0)) return toast('No tenés suficientes monedas', true);
   try {
@@ -1485,7 +1506,7 @@ async function createPointBet(eid){
       const u = await tx.get(uref);
       if (!u.exists || u.data().coins < stake) throw new Error('Monedas insuficientes');
       tx.update(uref, { coins: u.data().coins - stake });
-      tx.set(db.collection('pointBets').doc(), { eraId: eid, uid: uid(), countryId, points, stake, status:'pendiente', createdAt: Date.now() });
+      tx.set(db.collection('pointBets').doc(), { eraId: eid, uid: uid(), playerId, points, stake, status:'pendiente', createdAt: Date.now() });
     });
     toast('¡Apuesta de puntos registrada!'); renderView();
   } catch(err){ toast('No se pudo apostar: ' + (err.message||err), true); }
@@ -1494,15 +1515,15 @@ async function settlePointBets(eid){
   const e = byId(DB.eras, eid); if (!e) return;
   const bets = DB.pointBets.filter(b => b.eraId === eid && b.status === 'pendiente');
   if (!bets.length) return toast('No hay apuestas de puntos pendientes en esta era', true);
-  if (!confirm('Se liquida con los puntos ACTUALES de los países (logros + ajuste manual). Liquida cuando ya terminó todo de la era. ¿Seguro?')) return;
+  if (!confirm('Se liquida con los puntos que cargaste en las stats de cada jugador para esta era (amistosos + oficiales). ¿Seguro?')) return;
   try {
     const batch = db.batch();
-    const byCountry = {}, pays = {};
-    bets.forEach(b => { (byCountry[b.countryId] = byCountry[b.countryId] || []).push(b); });
-    Object.entries(byCountry).forEach(([cid, list]) => {
-      const rk = ranking(eid).find(c => c.id === cid);
-      if (!rk) return;
-      const actual = rk.pts || 0;
+    const byPlayer = {}, pays = {};
+    bets.forEach(b => { if (b.playerId) (byPlayer[b.playerId] = byPlayer[b.playerId] || []).push(b); });
+    Object.entries(byPlayer).forEach(([pid, list]) => {
+      const p = byId(DB.players, pid);
+      if (!p) return;
+      const actual = playerMade(p, eid);
       const best = Math.min(...list.map(b => Math.abs(b.points - actual)));
       const winners = list.filter(b => Math.abs(b.points - actual) === best);
       const pot = list.reduce((t,b) => t + b.stake, 0);
@@ -1656,7 +1677,8 @@ function viewStats(){
     <div class="chart-box">
       <select id="oddsMarket" onchange="drawOddsEvo()" style="width:100%;margin-bottom:10px">${oddsMarketOptions()}</select>
       <div class="chart-h"><canvas id="chOdds"></canvas></div>
-    </div>`;
+    </div>
+    ${playersSection()}`;
   charts.mine = new Chart($('chMine'), { type:'doughnut',
     data:{ labels:['Ganadas','Casi','Perdidas','Pendientes'],
       datasets:[{ data:[meS.won, meS.near, meS.lost, meS.pend], backgroundColor:['#00e676','#4fc3f7','#ff5252','#ffd54f'], borderWidth:0 }] },
@@ -1674,12 +1696,65 @@ function viewStats(){
   charts.titles = new Chart($('chTitles'), { type:'bar',
     data:{ labels: topTitles.map(x=>cFlag(x[0])+' '+cName(x[0])), datasets:[{ label:'Títulos', data: topTitles.map(x=>x[1]), backgroundColor:'#ffd54f99', borderColor:'#ffd54f', borderWidth:1 }] },
     options:{ indexAxis:'y', plugins:{legend:{display:false}}, scales:{ x:{beginAtZero:true, ticks:{precision:0}} } } });
-  drawEvolution(); drawOddsEvo();
+  drawEvolution(); drawOddsEvo(); drawPlayerRadar();
 }
 function oddsMarketOptions(){
   const ms = DB.matches.map(m=>({ id:m.id, label:'Partido: '+cName(m.teamA)+' vs '+cName(m.teamB) }));
   const cs = DB.comps.map(c=>({ id:c.id, label:'Campeón: '+c.name }));
   return ms.concat(cs).map(x=>`<option value="${x.id}">${esc(x.label)}</option>`).join('') || '<option value="">Sin mercados</option>';
+}
+/* =====================================================================
+   JUGADORES DE LAS SELECCIONES (stats, top y hexágono de atributos)
+===================================================================== */
+function playersSection(){
+  if (!DB.players.length) return '';
+  const scope = eraFilter === 'all' ? 'histórico (todas las eras)' : 'era ' + eraName(eraFilter);
+  const tops = DB.players.slice().map(p => ({ p, s: playerEraStats(p, eraFilter) }))
+    .sort((a,b) => (b.s.pfA+b.s.pfO) - (a.s.pfA+a.s.pfO)).slice(0, 10);
+  const radarPlayers = DB.players.filter(p => p.attrs && PLAYER_ATTRS.some(a => (p.attrs[a[0]]||0) > 0));
+  return `
+  <div class="sec-title">⚽ Jugadores de las selecciones</div>
+  <div class="card"><div class="muted" style="margin-bottom:8px">${scope} · PJ = partidos jugados · PF = puntos hechos · PC = puntos recibidos</div>
+  <div class="tbl-wrap"><table>
+    <tr><th>Jugador</th><th>Selección</th><th>PJ ⭕</th><th>PJ ⭐</th><th>PF ⭕</th><th>PF ⭐</th><th>PC ⭕</th><th>PC ⭐</th></tr>
+    ${DB.players.slice().sort((a,b)=>playerMade(b,eraFilter)-playerMade(a,eraFilter)).map(p=>{ const s = playerEraStats(p, eraFilter);
+      return `<tr>
+        <td>${p.photoURL?`<img class="avatar" style="width:26px;height:26px" src="${p.photoURL}">`:`<span class="avatar def" style="display:inline-block;width:26px;height:26px;font-size:11px;line-height:26px;text-align:center">${esc((p.name||'?')[0].toUpperCase())}</span>`} ${esc(p.name)}</td>
+        <td class="muted">${cFlag(p.countryId)} ${esc(cName(p.countryId))}</td>
+        <td>${s.pjA}</td><td>${s.pjO}</td><td><b style="color:var(--green)">${s.pfA}</b></td><td><b style="color:var(--green)">${s.pfO}</b></td>
+        <td>${s.pcA}</td><td>${s.pcO}</td></tr>`; }).join('')}
+  </table></div></div>
+  <div class="sec-title">🏅 Top jugadores</div>
+  <div class="card">
+    ${tops.filter(x=>x.s.pfA+x.s.pfO>0).map((x,i)=>{ const s = x.s;
+      return `<div class="urow">
+        <span class="pos ${i<3?'top':''}">#${i+1}</span>
+        ${x.p.photoURL?`<img class="avatar" src="${x.p.photoURL}">`:`<div class="avatar def">${esc((x.p.name||'?')[0].toUpperCase())}</div>`}
+        <div style="flex:1;min-width:0"><div class="nm">${esc(x.p.name)} <span class="muted">${cFlag(x.p.countryId)}</span></div>
+          <div class="st"><span>PF <b>${s.pfA+s.pfO}</b></span><span>PJ <b>${s.pjA+s.pjO}</b></span><span>PC <b>${s.pcA+s.pcO}</b></span>
+          ${x.p.titles?`<span>🏆 ${esc(x.p.titles)}</span>`:''}</div></div>
+      </div>`; }).join('') || '<div class="muted">Todavía no hay puntos cargados para este período.</div>'}
+  </div>
+  ${radarPlayers.length ? `<div class="sec-title">📈 Atributos de jugadores</div>
+  <div class="card">
+    <select id="attrSel" onchange="drawPlayerRadar()" style="max-width:300px;margin-bottom:10px">
+      ${radarPlayers.map(p=>`<option value="${p.id}">${cFlag(p.countryId)} ${esc(p.name)}</option>`).join('')}
+    </select>
+    <div class="chart-box" style="height:320px"><canvas id="chRadar"></canvas></div>
+  </div>` : ''}`;
+}
+function drawPlayerRadar(){
+  const sel = $('attrSel'); if (!sel) return;
+  if (charts.radar) { charts.radar.destroy(); charts.radar = null; }
+  const p = byId(DB.players, sel.value); if (!p) return;
+  const attrs = p.attrs || {};
+  charts.radar = new Chart($('chRadar'), { type:'radar',
+    data:{ labels: PLAYER_ATTRS.map(a=>a[0]),
+      datasets:[{ label: p.name, data: PLAYER_ATTRS.map(a=>attrs[a[0]]||0),
+        backgroundColor:'rgba(0,230,118,.18)', borderColor:'#00e676', borderWidth:2, pointBackgroundColor:'#00e676' }] },
+    options:{ plugins:{legend:{display:false}},
+      scales:{ r:{ min:0, max:100, ticks:{ stepSize:25, backdropColor:'transparent', font:{size:10} },
+        grid:{color:'rgba(255,255,255,.12)'}, angleLines:{color:'rgba(255,255,255,.12)'}, pointLabels:{font:{size:13, weight:'bold'}} } } } });
 }
 function drawEvolution(){
   const cid = $('evCountry') && $('evCountry').value; if (!cid) return;
@@ -1923,7 +1998,7 @@ async function saveProfile(){
 const ADMIN_TABS = [
   ['eras','Eras'],['comps','Competiciones'],['matches','Partidos'],['countries','Países'],
   ['ach','Logros y premios'],['shop','Tienda'],['reds','Canjes'],['notices','Avisos'],
-  ['users','Usuarios'],['invites','Invitaciones'],['themes','Temas'],['events','Eventos'],
+  ['users','Usuarios'],['invites','Invitaciones'],['themes','Temas'],['events','Eventos'],['players','Jugadores'],
   ['amb','🎵 Ambiente'],['cosm','Cosméticos'],['extras','Incentivos'],
   ['backup','Copia de seguridad']
 ];
@@ -1936,7 +2011,7 @@ function viewAdmin(){
   const f = { eras:adminEras, comps:adminComps, matches:adminMatches, countries:adminCountries,
               ach:adminAch, shop:adminShop, reds:adminReds, notices:adminNotices,
               users:adminUsers, invites:adminInvites, themes:adminThemes, events:adminEvents,
-              amb:adminAmbience, cosm:adminCosmetics,
+              amb:adminAmbience, cosm:adminCosmetics, players:adminPlayers,
               extras:adminExtras, backup:adminBackup }[viewAdmin.tab];
   $('view').innerHTML = tabsHtml + f();
 }
@@ -2408,6 +2483,95 @@ async function doEditCountry(id){
 async function deleteCountry(id){
   if (!confirm('¿Eliminar este país?')) return;
   await db.collection('countries').doc(id).delete();
+}
+/* =====================================================================
+   ADMIN: JUGADORES DE LAS SELECCIONES
+===================================================================== */
+function adminPlayers(){
+  const ps = DB.players.slice().sort((a,b)=>cName(a.countryId).localeCompare(cName(b.countryId)) || (a.name||'').localeCompare(b.name||''));
+  return `
+  <div class="card" style="max-width:600px">
+    <h3>➕ Nuevo jugador</h3>
+    <div class="muted" style="margin-bottom:10px">Jugadores que juegan para cada selección. Después, en "Editar", cargás por era: partidos jugados, puntos hechos y puntos recibidos, separado en amistosos y oficiales, además de sus atributos (el hexágono), títulos y foto.</div>
+    <label class="f">NOMBRE</label><input id="plName" placeholder="Ej: Juan Pérez">
+    <label class="f">SELECCIÓN (PAÍS)</label><select id="plCountry">${countryOpts()}</select>
+    <label class="f">FOTO (opcional)</label><input id="plPhoto" type="file" accept="image/*">
+    <br><button class="btn" style="margin-top:10px" onclick="adminAddPlayer()">Crear jugador</button>
+  </div>
+  <div class="sec-title">👥 Jugadores (${ps.length})</div>
+  ${ps.map(p=>{ const s = playerEraStats(p, 'all');
+    return `<div class="card" style="margin-bottom:8px">
+    <div class="row" style="flex-wrap:wrap">
+      ${p.photoURL?`<img class="avatar" src="${p.photoURL}">`:`<div class="avatar def">${esc((p.name||'?')[0].toUpperCase())}</div>`}
+      <div style="flex:1;min-width:150px"><b>${esc(p.name)}</b> <span class="muted">${cFlag(p.countryId)} ${esc(cName(p.countryId))}</span>
+        <br><span class="muted">Histórico: ${s.pjA+s.pjO} PJ · ${s.pfA+s.pfO} PF · ${s.pcA+s.pcO} PC</span>
+        ${p.titles?`<br><span class="muted">🏆 ${esc(p.titles)}</span>`:''}</div>
+      <span class="spacer"></span>
+      <button class="btn sm" onclick="adminEditPlayer('${p.id}')">Editar</button>
+      <button class="btn sm danger" onclick="adminDelPlayer('${p.id}')">Eliminar</button>
+    </div>
+  </div>`; }).join('') || '<div class="card muted">Todavía no hay jugadores.</div>'}`;
+}
+async function adminAddPlayer(){
+  const name = $('plName').value.trim(); if (!name) return toast('Poné un nombre', true);
+  try {
+    const doc = { name, countryId: $('plCountry').value, createdAt: Date.now() };
+    if ($('plPhoto').files[0]) doc.photoURL = await fileToDataUrl($('plPhoto').files[0], 128, .72);
+    await db.collection('players').doc('p'+Date.now()).set(doc);
+    toast('Jugador creado');
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+async function adminDelPlayer(id){ if (!confirm('¿Eliminar este jugador? Sus stats y atributos se pierden.')) return; await db.collection('players').doc(id).delete(); }
+function adminEditPlayer(id){
+  const p = byId(DB.players, id); if (!p) return;
+  const eras = sortedEras();
+  if (!eras.length) return toast('Creá una era primero', true);
+  openModal(`<h3>✏️ ${esc(p.name)}</h3>
+    <label class="f">FOTO</label><input id="epPhoto" type="file" accept="image/*">
+    <label class="f">TÍTULOS GANADOS CON LA SELECCIÓN (texto libre, ej: "Liga 1, Mundial 2")</label>
+    <input id="epTitles" value="${esc(p.titles||'')}" maxlength="150">
+    <label class="f" style="margin-top:10px">ATRIBUTOS (0 a 100, arma el hexágono)</label>
+    <div class="grid g2">
+      ${PLAYER_ATTRS.map(a=>`<label class="muted" style="font-size:12px">${a[0]} (${a[1]}) <input id="epAttr_${a[0]}" type="number" min="0" max="100" value="${(p.attrs||{})[a[0]]||0}" style="width:70px"></label>`).join('')}
+    </div>
+    <label class="f" style="margin-top:10px">PUNTOS POR ERA (cargá era por era)</label>
+    <select id="epEra" onchange="loadPlayerEraStats('${id}')">${eras.map(e=>`<option value="${e.id}">${esc(e.name)}</option>`).join('')}</select>
+    <div class="grid g2" style="margin-top:8px">
+      <label class="muted" style="font-size:12px">PJ amistosos <input id="epPjA" type="number" min="0" value="0" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PJ oficiales <input id="epPjO" type="number" min="0" value="0" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PF amistosos <input id="epPfA" type="number" min="0" value="0" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PF oficiales <input id="epPfO" type="number" min="0" value="0" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PC amistosos <input id="epPcA" type="number" min="0" value="0" style="width:70px"></label>
+      <label class="muted" style="font-size:12px">PC oficiales <input id="epPcO" type="number" min="0" value="0" style="width:70px"></label>
+    </div>
+    <div class="muted" style="margin:8px 0 0">PJ = partidos jugados · PF = puntos hechos (a favor) · PC = puntos recibidos (en contra)</div>
+    <div class="actions"><button class="btn ghost" onclick="closeModal()">Cancelar</button>
+    <button class="btn" onclick="adminSavePlayer('${id}')">Guardar</button></div>`);
+  setTimeout(()=>loadPlayerEraStats(id), 0);
+}
+function loadPlayerEraStats(id){
+  const p = byId(DB.players, id); if (!p || !$('epEra')) return;
+  const s = (p.stats || {})[$('epEra').value] || {};
+  ['pjA','pfA','pcA','pjO','pfO','pcO'].forEach(k => {
+    const el = $('ep' + k[0].toUpperCase() + k.slice(1));
+    if (el) el.value = s[k] || 0;
+  });
+}
+async function adminSavePlayer(id){
+  const p = byId(DB.players, id); if (!p) return;
+  try {
+    const upd = { titles: $('epTitles').value.trim() };
+    upd.attrs = {};
+    PLAYER_ATTRS.forEach(a => { upd.attrs[a[0]] = Math.max(0, Math.min(100, Math.floor(+$('epAttr_'+a[0]).value || 0))); });
+    if ($('epPhoto').files[0]) upd.photoURL = await fileToDataUrl($('epPhoto').files[0], 128, .72);
+    const eid = $('epEra').value;
+    upd['stats.' + eid] = {
+      pjA: Math.max(0, Math.floor(+$('epPjA').value || 0)), pfA: Math.max(0, Math.floor(+$('epPfA').value || 0)), pcA: Math.max(0, Math.floor(+$('epPcA').value || 0)),
+      pjO: Math.max(0, Math.floor(+$('epPjO').value || 0)), pfO: Math.max(0, Math.floor(+$('epPfO').value || 0)), pcO: Math.max(0, Math.floor(+$('epPcO').value || 0))
+    };
+    await db.collection('players').doc(id).update(upd);
+    toast('Jugador actualizado'); closeModal();
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
 }
 /* ---------- LOGROS Y PREMIOS ---------- */
 function adminAch(){
@@ -2884,7 +3048,7 @@ async function adminSaveLoginCfg(){
    ADMIN: COPIA DE SEGURIDAD (descargar todo / restaurar)
 ===================================================================== */
 const BACKUP_COLLECTIONS = ['users','invites','eras','comps','matches','countries','achievements',
-  'predictions','oddsHistory','rewards','redemptions','notices','themes','events','frames','banners','pointBets','config'];
+  'predictions','oddsHistory','rewards','redemptions','notices','themes','events','frames','banners','pointBets','players','config'];
 function adminBackup(){
   return `
   <div class="card" style="max-width:560px">
