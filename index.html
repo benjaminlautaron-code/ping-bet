@@ -770,11 +770,24 @@ function showDailyReward(streak, gain, weekly){
 /* =====================================================================
    XP, NIVEL DE CUENTA Y PASE DE TEMPORADA
 ===================================================================== */
-const XP_PER_LEVEL = 500;                 // XP que falta por nivel
-const XP_WIN = 50, XP_NEAR = 20;          // XP por acertar / por quedar cerca
-const levelOf = xp => Math.floor((xp||0)/XP_PER_LEVEL) + 1;
-const xpInLevel = xp => (xp||0) % XP_PER_LEVEL;
+const XP_PER_LEVEL = 500;                 // XP por nivel POR DEFECTO (se configura en el Pase)
+const XP_WIN = 50, XP_NEAR = 20;          // XP por acertar / quedar cerca POR DEFECTO (configurable)
 let SEASON = {};
+/* XP configurada en config/season, con valores por defecto si no hay nada */
+const xpPerLevel = l => Math.max(1, (SEASON && SEASON.levelXp && SEASON.levelXp[l-1]) || (SEASON && SEASON.xpPerLevel) || XP_PER_LEVEL);
+const xpWin = () => Math.max(0, (SEASON && SEASON.xpWin) != null ? SEASON.xpWin : XP_WIN);
+const xpNear = () => Math.max(0, (SEASON && SEASON.xpNear) != null ? SEASON.xpNear : XP_NEAR);
+/* Nivel y XP dentro del nivel, respetando la XP configurable de cada nivel */
+function levelOf(xp){
+  xp = xp || 0; let l = 1;
+  while (l < 100 && xp >= xpPerLevel(l)){ xp -= xpPerLevel(l); l++; }
+  return l;
+}
+function xpInLevel(xp){
+  xp = xp || 0; let l = 1;
+  while (l < 100 && xp >= xpPerLevel(l)){ xp -= xpPerLevel(l); l++; }
+  return xp;
+}
 /* Otorga las recompensas del pase cuando subís de nivel (corre solo, sin botones) */
 async function syncPass(){
   if (!SEASON || !SEASON.active || !me || !uid()) return;
@@ -801,7 +814,7 @@ async function syncPass(){
   const batch = db.batch();
   batch.update(db.collection('users').doc(uid()), upd);
   notices.forEach(t => batch.set(db.collection('notices').doc(),
-    { kind:'admin', text: t, author:'PING BET', createdAt: Date.now() }));
+    { kind:'pase', text: t, author:'PING BET', createdAt: Date.now() }));
   try { await batch.commit(); } catch(e){ console.warn('pase', e.message); }
 }
 const seasonRewardLabel = r => {
@@ -817,7 +830,7 @@ function seasonSection(){
   const lvl = levelOf(me.xp);
   const shown = Math.min(lvl, SEASON.levels || 0);
   const claimed = me.passLevel || 0;
-  const pct = Math.min(100, Math.round(100 * xpInLevel(me.xp) / XP_PER_LEVEL));
+  const pct = Math.min(100, Math.round(100 * xpInLevel(me.xp) / xpPerLevel(lvl)));
   const rewards = SEASON.rewards || [];
   const cell = l => {
     const done = l <= claimed;
@@ -833,9 +846,9 @@ function seasonSection(){
     <div class="row" style="flex-wrap:wrap"><b>🎫 ${esc(SEASON.name || 'Pase de temporada')}</b>
       <span class="badge b-gana">Nivel ${shown} / ${SEASON.levels || 0}</span>
       <span class="badge b-info">${(me.xp||0).toLocaleString('es-AR')} XP</span></div>
-    <div class="muted" style="margin:6px 0 4px">Ganás XP con cada apuesta acertada (+${XP_WIN}) y quedando cerca (+${XP_NEAR}). La XP marca tu nivel de cuenta y desbloquea el pase.</div>
+    <div class="muted" style="margin:6px 0 4px">Ganás XP con cada apuesta acertada (+${xpWin()}) y quedando cerca (+${xpNear()}). La XP marca tu nivel de cuenta y desbloquea el pase.</div>
     <div style="height:10px;border-radius:6px;background:var(--panel2);overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--green)"></div></div>
-    <div class="muted" style="font-size:11px;margin:4px 0 10px">Te faltan ${XP_PER_LEVEL - xpInLevel(me.xp)} XP para el nivel ${lvl + 1}</div>
+    <div class="muted" style="font-size:11px;margin:4px 0 10px">Te faltan ${xpPerLevel(lvl) - xpInLevel(me.xp)} XP para el nivel ${lvl + 1}</div>
     <div class="row" style="gap:8px;overflow-x:auto;padding-bottom:4px">
       ${Array.from({length: SEASON.levels || 0}, (_,i) => i+1).map(cell).join('')}
     </div>
@@ -848,7 +861,7 @@ const seenTs = () => +(localStorage.getItem('pb_seen')||0);
 function markSeen(){ localStorage.setItem('pb_seen', String(Date.now())); renderChrome(); }
 function buildNotifications(){
   const items = [];
-  DB.notices.forEach(n => items.push({ t:n.createdAt||0, ic: n.kind==='canje'?'🎁':'📣', txt:n.text, img:n.image||'' }));
+  DB.notices.forEach(n => items.push({ t:n.createdAt||0, ic: n.kind==='canje'?'🎁':n.kind==='pase'?'🎫':'📣', txt:n.text, img:n.image||'' }));
   activePreds().filter(p => p.status==='ganada' || p.status==='cerca').forEach(p =>
     items.push({ t:p.settledAt||p.createdAt||0, ic:'🎉', txt:`Acertaste: ${predLabel(p)} · cobraste ${coin(payoutOf(p))}` }));
   DB.redemptions.filter(r => r.uid===uid() && r.status!=='pendiente').forEach(r =>
@@ -1280,7 +1293,7 @@ function pickLabelOf(p){
    VISTA: INICIO
 ===================================================================== */
 function viewHome(){
-  const notices = DB.notices.slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,15);
+  const notices = DB.notices.filter(n=>n.kind!=='pase').slice().sort((a,b)=>b.createdAt-a.createdAt).slice(0,15);
   const preds = myPreds().sort((a,b)=>b.createdAt-a.createdAt).slice(0,5);
   const rk = ranking(eraFilter).slice(0,5);
   const openMatches = DB.matches.filter(m => m.status !== 'finalizado' && !eraClosed(m.eraId) && (eraFilter==='all'||m.eraId===eraFilter)).length;
@@ -1667,8 +1680,8 @@ async function settlePointBets(eid){
       const status = diff === 0 ? 'ganada' : (payout > 0 ? 'cerca' : 'perdida');
       batch.update(db.collection('pointBets').doc(b.id), { status, actual, payout });
       if (payout > 0) pays[b.uid] = (pays[b.uid] || 0) + payout;
-      if (status === 'ganada') xpByUser[b.uid] = (xpByUser[b.uid]||0) + XP_WIN;
-      else if (status === 'cerca') xpByUser[b.uid] = (xpByUser[b.uid]||0) + XP_NEAR;
+      if (status === 'ganada') xpByUser[b.uid] = (xpByUser[b.uid]||0) + xpWin();
+      else if (status === 'cerca') xpByUser[b.uid] = (xpByUser[b.uid]||0) + xpNear();
     });
     Object.entries(pays).forEach(([u, w]) => {
       const cur = DB.users.find(x => x.id === u);
@@ -2390,7 +2403,7 @@ async function doSettleComp(id){
     const xpByUser = {};
     preds.forEach(p => {
       batch.update(db.collection('predictions').doc(p.id), { status: p.pick === champId ? 'ganada' : 'perdida', settledAt: Date.now() });
-      if (p.pick === champId){ winByUser[p.uid] = (winByUser[p.uid]||0) + Math.round(p.stake * p.odds); xpByUser[p.uid] = (xpByUser[p.uid]||0) + XP_WIN; }
+      if (p.pick === champId){ winByUser[p.uid] = (winByUser[p.uid]||0) + Math.round(p.stake * p.odds); xpByUser[p.uid] = (xpByUser[p.uid]||0) + xpWin(); }
     });
     Object.entries(winByUser).forEach(([u,w]) => {
       const cur = DB.users.find(x=>x.id===u);
@@ -2510,9 +2523,9 @@ async function doFinishMatch(id){
     preds.forEach(p => {
       let st = 'perdida', pay = 0, xpGain = 0;
       if (p.pick === 'E'){
-        if (p.pickA === sA && p.pickB === sB){ st = 'ganada'; pay = Math.round(p.stake * p.odds); xpGain = XP_WIN; }
-        else if (Math.abs((p.pickA||0)-sA) <= 1 && Math.abs((p.pickB||0)-sB) <= 1){ st = 'cerca'; pay = Math.round(p.stake * p.odds * NEAR_PCT); xpGain = XP_NEAR; }
-      } else if (p.pick === result){ st = 'ganada'; pay = Math.round(p.stake * p.odds); xpGain = XP_WIN; }
+        if (p.pickA === sA && p.pickB === sB){ st = 'ganada'; pay = Math.round(p.stake * p.odds); xpGain = xpWin(); }
+        else if (Math.abs((p.pickA||0)-sA) <= 1 && Math.abs((p.pickB||0)-sB) <= 1){ st = 'cerca'; pay = Math.round(p.stake * p.odds * NEAR_PCT); xpGain = xpNear(); }
+      } else if (p.pick === result){ st = 'ganada'; pay = Math.round(p.stake * p.odds); xpGain = xpWin(); }
       batch.update(db.collection('predictions').doc(p.id), { status: st, settledAt: Date.now() });
       if (pay > 0) winByUser[p.uid] = (winByUser[p.uid]||0) + pay;
       if (xpGain > 0) xpByUser[p.uid] = (xpByUser[p.uid]||0) + xpGain;
@@ -2824,7 +2837,7 @@ async function rejectRed(id){
 }
 /* ---------- AVISOS ---------- */
 function adminNotices(){
-  const ns = DB.notices.slice().sort((a,b)=>b.createdAt-a.createdAt);
+  const ns = DB.notices.filter(n=>n.kind!=='pase').slice().sort((a,b)=>b.createdAt-a.createdAt);
   return `
   <div class="card" style="max-width:560px">
     <h3>📣 Publicar aviso global</h3>
@@ -3201,6 +3214,23 @@ async function adminSaveLoginCfg(){
    ADMIN: PASE DE TEMPORADA (XP, niveles y recompensas)
 ===================================================================== */
 const SEASON_ITEM_TYPE = { frame:['frames','🖼️ marco'], banner:['banners','🎌 banner'], theme:['themes','🎨 tema'] };
+/* Miniatura de un ítem cosmético (usa la imagen si tiene, si no sus colores) */
+function cosmeticPreviewHtml(type, id){
+  const col = type === 'frame' ? 'frames' : type === 'banner' ? 'banners' : type === 'theme' ? 'themes' : null;
+  if (!col || !id) return '';
+  const it = byId(DB[col], id);
+  if (!it) return '';
+  if (type === 'frame'){
+    return it.image
+      ? `<span class="avatar-framed"><span class="avatar def" style="width:22px;height:22px;font-size:10px">·</span><img class="avatar-frame-img" src="${it.image}" alt=""></span>`
+      : `<span class="avatar-frame" style="--fc1:${esc(it.color1||'#ffd54f')};--fc2:${esc(it.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:22px;height:22px;font-size:10px">·</span></span>`;
+  }
+  if (type === 'banner'){
+    const c1 = it.c1 || it.color1 || '#00e676', c2 = it.c2 || it.color2 || '#065f46';
+    return `<span style="width:46px;height:24px;border-radius:6px;display:inline-block;${it.image?`background:url('${it.image}') center/cover`:`background:linear-gradient(115deg, ${esc(c1)}, ${esc(c2)})`};border:1px solid var(--line2);vertical-align:middle"></span>`;
+  }
+  return `<span style="display:inline-flex;gap:3px;vertical-align:middle">${[it.accent||'#00e676', it.bg||'#070b09', it.panel||'#0f1712'].map(c=>`<span style="width:15px;height:15px;border-radius:5px;background:${esc(c)};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</span>`;
+}
 function spValOptions(type, value){
   if (type === 'none') return '<option value="">—</option>';
   if (type === 'coins') return [10,25,50,75,100,150,200,300].map(n=>`<option value="${n}" ${+value===n?'selected':''}>${n} monedas</option>`).join('');
@@ -3213,22 +3243,30 @@ function adminSeason(){
   const s = SEASON || {};
   const levels = Math.max(1, Math.min(100, s.levels || 10));
   const rewards = s.rewards || [];
-  const xpToNext = XP_PER_LEVEL - xpInLevel(me.xp||0);
+  const myLvl = levelOf(me.xp||0);
+  const xpToNext = xpPerLevel(myLvl) - xpInLevel(me.xp||0);
   return `
   <div class="card" style="max-width:600px">
     <h3>🎫 Pase de temporada</h3>
     <div class="muted" style="margin-bottom:10px">
-      El pase se avanza con XP: ganar una apuesta da ${XP_WIN} XP y quedar cerca da ${XP_NEAR} XP.
-      Cada nivel pide ${XP_PER_LEVEL} XP. La XP también marca el nivel de la cuenta (se ve en el perfil).
-      Las recompensas se otorgan solas cuando el jugador sube de nivel.
+      El pase se avanza con XP: ganar una apuesta da ${xpWin()} XP y quedar cerca da ${xpNear()} XP (configurable acá abajo).
+      La XP también marca el nivel de la cuenta (se ve en el perfil). Las recompensas se otorgan solas cuando el jugador sube de nivel.
     </div>
     <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
       <label class="muted" style="font-size:13px"><input id="spActive" type="checkbox" ${s.active?'checked':''} style="width:auto"> Pase activo (se ve en Pronósticos)</label>
     </div>
     <label class="f">NOMBRE (opcional)</label><input id="spName" value="${esc(s.name||'')}" maxlength="40" placeholder="Ej: Pase de Verano">
     <label class="f">CANTIDAD DE NIVELES (1 a 100)</label><input id="spLevels" type="number" min="1" max="100" value="${levels}">
-    <br><button class="btn" style="margin-top:10px" onclick="saveSeasonBase()">Guardar pase</button>
-    <span class="muted" style="font-size:12px;margin-left:8px">Tu cuenta: nivel ${levelOf(me.xp||0)} · te faltan ${xpToNext} XP para el próximo</span>
+    <h3 style="margin-top:14px">⚡ Configuración de XP</h3>
+    <label class="f">XP QUE PIDE CADA NIVEL (por defecto)</label><input id="spXpAll" type="number" min="1" value="${s.xpPerLevel || XP_PER_LEVEL}">
+    <label class="f">XP POR NIVEL PERSONALIZADA (opcional: montos separados por comas, uno por nivel. Ej: 300,400,500,750. Lo que falte usa el valor de arriba)</label>
+    <input id="spXpList" value="${esc((s.levelXp||[]).join(','))}" placeholder="300,400,500,750...">
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+      <div style="flex:1;min-width:140px"><label class="f">XP POR ACERTAR</label><input id="spXpWin" type="number" min="0" value="${s.xpWin != null ? s.xpWin : XP_WIN}"></div>
+      <div style="flex:1;min-width:140px"><label class="f">XP POR QUEDAR CERCA</label><input id="spXpNear" type="number" min="0" value="${s.xpNear != null ? s.xpNear : XP_NEAR}"></div>
+    </div>
+    <br><button class="btn" style="margin-top:10px" onclick="saveSeasonBase()">Guardar pase y XP</button>
+    <span class="muted" style="font-size:12px;margin-left:8px">Tu cuenta: nivel ${myLvl} · te faltan ${xpToNext} XP para el próximo</span>
   </div>
   <div class="card" style="max-width:600px;margin-top:12px">
     <h3>🎁 Recompensas por nivel</h3>
@@ -3242,6 +3280,7 @@ function adminSeason(){
             .map(t=>`<option value="${t[0]}" ${r.type===t[0]?'selected':''}>${t[1]}</option>`).join('')}
         </select>
         <select id="spVal_${l}" style="flex:1;min-width:150px" ${(r.type||'none')==='none'?'disabled':''}>${spValOptions(r.type||'none', r.value)}</select>
+        <span id="spPrev_${l}">${(r.type&&r.type!=='none'&&r.type!=='coins') ? cosmeticPreviewHtml(r.type, r.value) : ''}</span>
       </div>`;
     }).join('')}
     <br><button class="btn" onclick="saveSeasonRewards()">Guardar recompensas</button>
@@ -3257,22 +3296,38 @@ function adminSeason(){
       <button class="btn" onclick="adminExclusiveItem('banner')">⭐ Nuevo banner exclusivo</button>
       <button class="btn" onclick="adminExclusiveItem('theme')">⭐ Nuevo tema exclusivo</button>
     </div>
-    <div class="muted" style="font-size:12px;margin-top:8px">Exclusivos actuales: ${[...DB.frames,...DB.banners,...DB.themes].filter(i=>i.exclusive).map(i=>esc(i.name)).join(', ') || 'ninguno todavía'}</div>
+    <div class="muted" style="font-size:12px;margin-top:8px">Exclusivos actuales:<br>${(() => {
+      const ex = [...DB.frames.map(i=>({i,t:'frame'})), ...DB.banners.map(i=>({i,t:'banner'})), ...DB.themes.map(i=>({i,t:'theme'}))].filter(x=>x.i.exclusive);
+      return ex.length ? ex.map(x=>`<span style="display:inline-flex;align-items:center;gap:6px;margin:4px 10px 4px 0">${cosmeticPreviewHtml(x.t, x.i.id)} <b style="color:var(--text)">${esc(x.i.name)}</b></span>`).join('') : 'ninguno todavía';
+    })()}</div>
   </div>`;
 }
 function spFill(l){
   const t = $('spType_'+l), v = $('spVal_'+l);
   if (!t || !v) return;
   const type = t.value;
-  if (type === 'none'){ v.innerHTML = '<option value="">—</option>'; v.disabled = true; return; }
-  v.disabled = false;
-  v.innerHTML = spValOptions(type, '');
+  if (type === 'none'){ v.innerHTML = '<option value="">—</option>'; v.disabled = true; }
+  else { v.disabled = false; v.innerHTML = spValOptions(type, ''); }
+  const pv = $('spPrev_'+l);
+  if (pv) pv.innerHTML = (type !== 'none' && type !== 'coins' && v.value) ? cosmeticPreviewHtml(type, v.value) : '';
+  v.onchange = () => { if (pv) pv.innerHTML = (type !== 'none' && type !== 'coins' && v.value) ? cosmeticPreviewHtml(type, v.value) : ''; };
 }
 async function saveSeasonBase(){
   const levels = Math.max(1, Math.min(100, parseInt($('spLevels').value||'10',10)||10));
+  const levelXp = ($('spXpList').value||'').split(',').map(x=>Math.max(1, parseInt(x.trim(),10)||0)).filter(x=>x>0).slice(0,100);
+  const patch = {
+    active: !!$('spActive').checked,
+    name: $('spName').value.trim(),
+    levels,
+    xpPerLevel: Math.max(1, parseInt($('spXpAll').value||'500',10)||500),
+    xpWin: Math.max(0, parseInt($('spXpWin').value||'50',10)||0),
+    xpNear: Math.max(0, parseInt($('spXpNear').value||'20',10)||0),
+    updatedAt: Date.now()
+  };
+  if (levelXp.length) patch.levelXp = levelXp;
   try {
-    await db.collection('config').doc('season').set({ active: !!$('spActive').checked, name: $('spName').value.trim(), levels, updatedAt: Date.now() }, { merge: true });
-    toast('Pase guardado');
+    await db.collection('config').doc('season').set(patch, { merge: true });
+    toast('Pase y XP guardados');
   } catch(err){ toast('Error: ' + (err.message||err), true); }
 }
 async function saveSeasonRewards(){
@@ -3333,7 +3388,7 @@ function adminGifts(){
   <div class="card" style="max-width:600px">
     <h3>🎁 Enviar un regalo</h3>
     <div class="muted" style="margin-bottom:10px">
-      Mandá monedas o un ítem (marco, banner o tema, incluso los ⭐ exclusivos del pase) a un jugador
+      Mandá monedas, XP o un ítem (marco, banner o tema, incluso los ⭐ exclusivos del pase) a un jugador
       o a todos los participantes. El regalo llega al instante y aparece en la campanita 🔔.
     </div>
     <label class="f">PARA QUIÉN</label>
@@ -3344,46 +3399,58 @@ function adminGifts(){
     <label class="f">QUÉ REGALAR</label>
     <select id="gtType" onchange="giftFill()">
       <option value="coins">🪙 Monedas</option>
+      <option value="xp">⭐ XP (sube el nivel del pase)</option>
       <option value="frame">🖼️ Marco</option>
       <option value="banner">🎌 Banner</option>
       <option value="theme">🎨 Tema</option>
     </select>
     <label class="f">CANTIDAD / ÍTEM</label>
-    <div id="gtValWrap"><input id="gtVal" type="number" min="1" placeholder="Cantidad de monedas (ej: 50)"></div>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+      <div id="gtValWrap" style="flex:1;min-width:150px"><input id="gtVal" type="number" min="1" placeholder="Cantidad de monedas (ej: 50)"></div>
+      <span id="gtPrev"></span>
+    </div>
     <br><button class="btn" style="margin-top:10px" onclick="doSendGift()">Enviar regalo</button>
   </div>`;
 }
 function giftFill(){
-  const wrap = $('gtValWrap'); if (!wrap) return;
+  const wrap = $('gtValWrap'), pv = $('gtPrev'); if (!wrap) return;
   const type = $('gtType').value;
-  if (type === 'coins'){
-    wrap.innerHTML = `<input id="gtVal" type="number" min="1" placeholder="Cantidad de monedas (ej: 50)">`;
+  if (pv) pv.innerHTML = '';
+  if (type === 'coins' || type === 'xp'){
+    wrap.innerHTML = `<input id="gtVal" type="number" min="1" placeholder="Cantidad de ${type==='coins'?'monedas (ej: 50)':'XP (ej: 500)'}">`;
     return;
   }
   const col = { frame:'frames', banner:'banners', theme:'themes' }[type];
   const items = DB[col].slice();
   wrap.innerHTML = items.length
-    ? `<select id="gtVal">${items.map(i=>`<option value="${i.id}">${i.exclusive?'⭐ ':''}${esc(i.name)}</option>`).join('')}</select>`
+    ? `<select id="gtVal" onchange="giftPrev()">${items.map(i=>`<option value="${i.id}">${i.exclusive?'⭐ ':''}${esc(i.name)}</option>`).join('')}</select>`
     : `<div class="muted">No hay ${ {frame:'marcos',banner:'banners',theme:'temas'}[type] } creados todavía.</div>`;
+  giftPrev();
+}
+function giftPrev(){
+  const pv = $('gtPrev'); if (!pv) return;
+  const type = $('gtType').value, v = ($('gtVal')||{}).value;
+  pv.innerHTML = (v && type !== 'coins' && type !== 'xp') ? cosmeticPreviewHtml(type, v) : '';
 }
 async function doSendGift(){
   const to = $('gtTo').value, type = $('gtType').value;
   let value = null;
-  if (type === 'coins'){
+  if (type === 'coins' || type === 'xp'){
     value = Math.max(1, parseInt(($('gtVal')||{}).value||'0',10)||0);
-    if (!value) return toast('Poné una cantidad de monedas', true);
+    if (!value) return toast(type === 'coins' ? 'Poné una cantidad de monedas' : 'Poné una cantidad de XP', true);
   } else {
     value = ($('gtVal')||{}).value || '';
     if (!value) return toast('No hay ítems de ese tipo para regalar', true);
   }
   const targets = to === 'all' ? DB.users.slice() : [byId(DB.users, to)].filter(Boolean);
   if (!targets.length) return toast('No hay destinatarios', true);
-  const what = type === 'coins' ? coin(value) : esc((byId(DB[type==='frame'?'frames':type==='banner'?'banners':'themes'], value)||{}).name || 'un ítem');
+  const what = type === 'coins' ? coin(value) : type === 'xp' ? `${value} XP` : esc((byId(DB[type==='frame'?'frames':type==='banner'?'banners':'themes'], value)||{}).name || 'un ítem');
   if (!confirm(`Regalar ${what} a ${to === 'all' ? 'TODOS los participantes (' + targets.length + ')' : targets[0].publicName}. ¿Seguro?`)) return;
   try {
     const batch = db.batch();
     targets.forEach(u => {
       if (type === 'coins') batch.update(db.collection('users').doc(u.id), { coins: (u.coins||0) + value });
+      else if (type === 'xp') batch.update(db.collection('users').doc(u.id), { xp: (u.xp||0) + value });
       else batch.update(db.collection('users').doc(u.id),
         { [type === 'frame' ? 'frames' : type === 'banner' ? 'banners' : 'themes']: firebase.firestore.FieldValue.arrayUnion(value) });
     });
