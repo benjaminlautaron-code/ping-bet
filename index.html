@@ -355,7 +355,7 @@ function toast(msg, err){
   setTimeout(()=>t.remove(), 3800);
 }
 function openModal(html){ $('modalBox').innerHTML = html; $('modalRoot').classList.add('open'); }
-function closeModal(){ $('modalRoot').classList.remove('open'); }
+function closeModal(){ $('modalRoot').classList.remove('open'); $('modalBox').style.maxWidth = ''; }
 
 /* =====================================================================
    RANKING Y CUOTAS
@@ -825,6 +825,17 @@ const seasonRewardLabel = r => {
   return { ic: r.type==='frame' ? '🖼️' : r.type==='banner' ? '🎌' : '🎨', lb: it ? it.name : 'exclusivo' };
 };
 /* El apartado del pase, debajo de los carteles de evento en Pronósticos */
+/* Recompensa de un nivel del pase, lista para mostrar (con imagen si tiene) */
+function passRewardVisual(r){
+  if (!r || !r.type || r.type === 'none') return { visual:'<span style="font-size:24px;opacity:.5">·</span>', lb:'Sin recompensa' };
+  if (r.type === 'coins') return { visual:'<span style="font-size:26px">🪙</span>', lb:(r.value||0)+' monedas' };
+  const type = r.type;
+  const col = type === 'frame' ? 'frames' : type === 'banner' ? 'banners' : 'themes';
+  const it = byId(DB[col], r.value);
+  return { visual: cosmeticPreviewHtml(type, r.value) || `<span style="font-size:22px">${type==='frame'?'🖼️':type==='banner'?'🎌':'🎨'}</span>`,
+           lb: it ? it.name + (it.exclusive ? ' ⭐' : '') : 'exclusivo' };
+}
+/* Mini-card del pase que vive en Pronósticos, con botón al apartado completo */
 function seasonSection(){
   if (!SEASON || !SEASON.active) return '';
   const lvl = levelOf(me.xp);
@@ -832,27 +843,73 @@ function seasonSection(){
   const claimed = me.passLevel || 0;
   const pct = Math.min(100, Math.round(100 * xpInLevel(me.xp) / xpPerLevel(lvl)));
   const rewards = SEASON.rewards || [];
-  const cell = l => {
-    const done = l <= claimed;
-    const r = seasonRewardLabel(rewards[l-1]);
-    return `<div style="flex:none;text-align:center;min-width:82px;padding:8px 6px;border-radius:10px;border:1px solid ${done?'var(--green)':'var(--line2)'};background:${done?'var(--green-soft)':'var(--panel)'}">
-      <div style="font-weight:800;font-size:12px">Nivel ${l}</div>
-      <div style="font-size:20px;margin:2px 0">${done ? '✅' : r.ic}</div>
-      <div class="muted" style="font-size:11px">${esc(r.lb)}</div>
-    </div>`;
-  };
+  let nxt = null;
+  for (let l = claimed + 1; l <= (SEASON.levels||0); l++){
+    const r = rewards[l-1];
+    if (r && r.type && r.type !== 'none'){ nxt = { l, r }; break; }
+  }
+  const nxtHtml = nxt ? (() => {
+    const v = passRewardVisual(nxt.r);
+    return `Próxima recompensa (nivel ${nxt.l}): ${v.visual} <b style="color:var(--text)">${esc(v.lb)}</b>`;
+  })() : 'Ya reclamaste todo el pase 🎉';
   return `
-  <div class="card" style="margin-bottom:14px">
-    <div class="row" style="flex-wrap:wrap"><b>🎫 ${esc(SEASON.name || 'Pase de temporada')}</b>
-      <span class="badge b-gana">Nivel ${shown} / ${SEASON.levels || 0}</span>
-      <span class="badge b-info">${(me.xp||0).toLocaleString('es-AR')} XP</span></div>
-    <div class="muted" style="margin:6px 0 4px">Ganás XP con cada apuesta acertada (+${xpWin()}) y quedando cerca (+${xpNear()}). La XP marca tu nivel de cuenta y desbloquea el pase.</div>
-    <div style="height:10px;border-radius:6px;background:var(--panel2);overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--green)"></div></div>
-    <div class="muted" style="font-size:11px;margin:4px 0 10px">Te faltan ${xpPerLevel(lvl) - xpInLevel(me.xp)} XP para el nivel ${lvl + 1}</div>
-    <div class="row" style="gap:8px;overflow-x:auto;padding-bottom:4px">
-      ${Array.from({length: SEASON.levels || 0}, (_,i) => i+1).map(cell).join('')}
+  <div class="card" style="margin-bottom:14px;background:linear-gradient(120deg, var(--panel) 55%, rgba(124,77,255,.22));border:1px solid rgba(124,77,255,.45)">
+    <div class="row" style="flex-wrap:wrap;gap:10px;align-items:center">
+      <div style="font-size:34px;line-height:1">🎫</div>
+      <div style="flex:1;min-width:180px">
+        <div><b>${esc(SEASON.name || 'Pase de temporada')}</b>
+          <span class="badge" style="background:linear-gradient(115deg,#7c4dff,#448aff);color:#fff;border:none">Nivel ${shown} / ${SEASON.levels || 0}</span></div>
+        <div style="height:9px;border-radius:6px;background:var(--panel2);overflow:hidden;margin:7px 0 3px"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#7c4dff,#448aff)"></div></div>
+        <div class="muted" style="font-size:11px">${(me.xp||0).toLocaleString('es-AR')} XP · te faltan ${xpPerLevel(lvl) - xpInLevel(me.xp)} para el nivel ${lvl+1}</div>
+        <div class="muted" style="font-size:12px;margin-top:5px">${nxtHtml}</div>
+      </div>
+      <button class="btn" style="flex:none" onclick="openPass()">Ver pase 🎫</button>
     </div>
   </div>`;
+}
+/* Apartado especial del pase (estilo pase de juego real) */
+function openPass(){
+  const lvl = levelOf(me.xp);
+  const shown = Math.min(lvl, SEASON.levels || 0);
+  const claimed = me.passLevel || 0;
+  const pct = Math.min(100, Math.round(100 * xpInLevel(me.xp) / xpPerLevel(lvl)));
+  const rewards = SEASON.rewards || [];
+  const cell = l => {
+    const r = rewards[l-1];
+    const v = passRewardVisual(r);
+    const done = l <= claimed;
+    const unlocked = l <= lvl;
+    const border = done ? 'var(--green)' : (l === shown && !done) ? '#ffc107' : 'var(--line2)';
+    const bg = done ? 'var(--green-soft)' : 'var(--panel)';
+    const op = unlocked ? 1 : .55;
+    return `<div style="flex:none;width:92px;text-align:center;position:relative;opacity:${op}">
+      <div style="border-radius:12px;border:2px solid ${border};background:${bg};padding:8px 5px;height:104px;display:flex;flex-direction:column;justify-content:center;gap:3px">
+        <div style="font-weight:800;font-size:10px;letter-spacing:.5px;color:${l===shown&&!done?'#ffc107':'var(--muted)'}">NIVEL ${l}</div>
+        <div style="height:30px;display:flex;align-items:center;justify-content:center">${done?'<span style="font-size:24px">✅</span>':v.visual}</div>
+        <div class="muted" style="font-size:10px;line-height:1.15;overflow:hidden;text-overflow:ellipsis">${esc(v.lb)}</div>
+      </div>
+      ${!unlocked ? '<span style="position:absolute;top:-7px;right:-5px;font-size:15px">🔒</span>' : ''}
+    </div>`;
+  };
+  openModal(`
+    <div style="background:linear-gradient(120deg, rgba(124,77,255,.28), rgba(68,138,255,.16));border:1px solid rgba(124,77,255,.5);border-radius:14px;padding:14px;margin:-6px -6px 12px">
+      <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
+        <span style="font-size:34px;line-height:1">🎫</span>
+        <div style="flex:1;min-width:170px">
+          <b style="font-size:17px">${esc(SEASON.name || 'Pase de temporada')}</b>
+          <div class="muted" style="font-size:12px">Nivel ${shown} de ${SEASON.levels || 0} · ${(me.xp||0).toLocaleString('es-AR')} XP en total</div>
+        </div>
+        <span class="badge" style="background:linear-gradient(115deg,#7c4dff,#448aff);color:#fff;border:none">Nivel ${shown}</span>
+      </div>
+      <div style="height:10px;border-radius:6px;background:var(--panel2);overflow:hidden;margin-top:10px"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#7c4dff,#448aff)"></div></div>
+      <div class="muted" style="font-size:11px;margin-top:4px">Te faltan ${xpPerLevel(lvl) - xpInLevel(me.xp)} XP para el nivel ${lvl+1} · ganás +${xpWin()} XP por acertar y +${xpNear()} por quedar cerca</div>
+    </div>
+    <div class="row" style="gap:8px;overflow-x:auto;padding:10px 2px 14px">
+      ${Array.from({length: SEASON.levels || 0}, (_,i) => i+1).map(cell).join('')}
+    </div>
+    <div class="muted" style="font-size:11.5px">Las recompensas se acreditan solas cuando subís de nivel. Los ítems ⭐ son exclusivos: no se compran en la Tienda.</div>
+    <div class="actions"><button class="btn" onclick="closeModal()">Listo</button></div>`);
+  $('modalBox').style.maxWidth = '700px';
 }
 /* =====================================================================
    NOTIFICACIONES: campanita con lo nuevo + notificación del sistema
