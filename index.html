@@ -265,6 +265,7 @@ tr:hover td{background:rgba(255,255,255,.02)}
       <h2 id="viewTitle">Inicio</h2>
       <select id="eraSelect" class="hidden" style="width:auto;min-width:150px" onchange="setEraFilter(this.value)"></select>
       <div class="coins" id="bellBtn" style="cursor:pointer" onclick="openNotifPanel()">🔔<span class="badge b-pier" id="bellCount" style="margin-left:5px;display:none">0</span></div>
+      <div class="coins" id="pplBtn" style="cursor:pointer" onclick="openPeople()">👥</div>
       <div class="coins" id="musicBtn" style="cursor:pointer;display:none" onclick="toggleMusic()">🔊</div>
       <div class="coins" id="coinsChip">🪙 0</div>
     </div>
@@ -486,6 +487,16 @@ const avatarHtml = (u, s) => {
   return `<span class="avatar-frame" style="--fc1:${esc(fr.color1||'#ffd54f')};--fc2:${esc(fr.color2||'#ff8f00')};padding:${pad}px">${inner}</span>`;
 };
 /* Perfil público de otro jugador (solo para ver) */
+function openPeople(){
+  const us = DB.users.slice().sort((a,b)=>(b.xp||0)-(a.xp||0));
+  openModal(`<h3>👥 Participantes (${us.length})</h3>
+    <div class="muted" style="margin-bottom:8px">Tocá uno para ver su perfil.</div>
+    ${us.map(u=>`<div class="list-item" style="cursor:pointer" onclick="closeModal();openProfile('${u.id}')">
+      ${avatarHtml(u, 34)}
+      <div style="flex:1;min-width:0"><b style="font-size:13.5px">${esc(u.publicName)}</b><br><span class="muted" style="font-size:11px">Nivel ${levelOf(u.xp)} · ${userStats(u).won} aciertos</span></div>
+      <span class="muted">›</span>
+    </div>`).join('') || '<div class="muted">Todavía no hay participantes.</div>'}`);
+}
 function openProfile(id){
   const u = byId(DB.users, id); if (!u) return;
   const bn = u.activeBanner ? byId(DB.banners, u.activeBanner) : null;
@@ -627,6 +638,7 @@ function init(){
     if (!user){
       me = null; DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
                         predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[], players:[] };
+      SEASON = {};
       $('appScreen').classList.add('hidden');
       $('splash').classList.add('hidden');
       $('authScreen').classList.remove('hidden');
@@ -680,9 +692,15 @@ function startListeners(myUid){
     applyAmbience();
     refreshSoon();
   }, e => console.warn('ambience', e.message)));
+  // pase de temporada (config del admin)
+  authUnsub.push(db.collection('config').doc('season').onSnapshot(s => {
+    SEASON = s.exists ? s.data() : {};
+    syncPass();
+    refreshSoon();
+  }, e => console.warn('season', e.message)));
   authUnsub.push(db.collection('users').doc(myUid).onSnapshot(s => {
     me = s.exists ? { id: s.id, ...s.data() } : null;
-    if (me){ applyTheme(); claimLoginBonus(); }
+    if (me){ applyTheme(); claimLoginBonus(); syncPass(); }
     refreshSoon();
   }));
   // snapshot diario de cuotas: lo guarda el primero que abre la app cada día
@@ -748,6 +766,80 @@ function showDailyReward(streak, gain, weekly){
       <div class="muted" style="font-size:12px;margin-top:4px">Semana de racha: día ${dayOf} de 7${dayOf<7?` · te faltan ${7-dayOf} para el bonus`:''}</div>
     </div>
     <div class="actions"><button class="btn" onclick="closeModal()">¡Genial!</button></div>`);
+}
+/* =====================================================================
+   XP, NIVEL DE CUENTA Y PASE DE TEMPORADA
+===================================================================== */
+const XP_PER_LEVEL = 500;                 // XP que falta por nivel
+const XP_WIN = 50, XP_NEAR = 20;          // XP por acertar / por quedar cerca
+const levelOf = xp => Math.floor((xp||0)/XP_PER_LEVEL) + 1;
+const xpInLevel = xp => (xp||0) % XP_PER_LEVEL;
+let SEASON = {};
+/* Otorga las recompensas del pase cuando subís de nivel (corre solo, sin botones) */
+async function syncPass(){
+  if (!SEASON || !SEASON.active || !me || !uid()) return;
+  const target = Math.min(levelOf(me.xp), SEASON.levels || 0);
+  const cur = me.passLevel || 0;
+  if (target <= cur) return;
+  const rewards = SEASON.rewards || [];
+  const upd = { passLevel: target };
+  let coins = me.coins || 0;
+  const unions = {}, notices = [];
+  for (let l = cur + 1; l <= target; l++){
+    const r = rewards[l-1];
+    if (!r || !r.type || r.type === 'none') continue;
+    if (r.type === 'coins'){ coins += (+r.value || 0); notices.push(`🎫 Pase de temporada: nivel ${l} alcanzado, +${r.value} monedas`); }
+    else if (['frame','banner','theme'].includes(r.type) && r.value){
+      const col = r.type === 'frame' ? 'frames' : r.type === 'banner' ? 'banners' : 'themes';
+      (unions[col] = unions[col] || []).push(r.value);
+      const it = byId(DB[col], r.value);
+      notices.push(`🎫 Pase de temporada: nivel ${l} alcanzado, desbloqueaste ${it ? it.name : 'un ítem exclusivo'}`);
+    }
+  }
+  if (coins !== (me.coins || 0)) upd.coins = coins;
+  Object.entries(unions).forEach(([col, ids]) => { upd[col] = firebase.firestore.FieldValue.arrayUnion(...ids); });
+  const batch = db.batch();
+  batch.update(db.collection('users').doc(uid()), upd);
+  notices.forEach(t => batch.set(db.collection('notices').doc(),
+    { kind:'admin', text: t, author:'PING BET', createdAt: Date.now() }));
+  try { await batch.commit(); } catch(e){ console.warn('pase', e.message); }
+}
+const seasonRewardLabel = r => {
+  if (!r || !r.type || r.type === 'none') return { ic:'—', lb:'Nada' };
+  if (r.type === 'coins') return { ic:'🪙', lb: (r.value||0) + ' monedas' };
+  const col = r.type === 'frame' ? 'frames' : r.type === 'banner' ? 'banners' : 'themes';
+  const it = byId(DB[col], r.value);
+  return { ic: r.type==='frame' ? '🖼️' : r.type==='banner' ? '🎌' : '🎨', lb: it ? it.name : 'exclusivo' };
+};
+/* El apartado del pase, debajo de los carteles de evento en Pronósticos */
+function seasonSection(){
+  if (!SEASON || !SEASON.active) return '';
+  const lvl = levelOf(me.xp);
+  const shown = Math.min(lvl, SEASON.levels || 0);
+  const claimed = me.passLevel || 0;
+  const pct = Math.min(100, Math.round(100 * xpInLevel(me.xp) / XP_PER_LEVEL));
+  const rewards = SEASON.rewards || [];
+  const cell = l => {
+    const done = l <= claimed;
+    const r = seasonRewardLabel(rewards[l-1]);
+    return `<div style="flex:none;text-align:center;min-width:82px;padding:8px 6px;border-radius:10px;border:1px solid ${done?'var(--green)':'var(--line2)'};background:${done?'var(--green-soft)':'var(--panel)'}">
+      <div style="font-weight:800;font-size:12px">Nivel ${l}</div>
+      <div style="font-size:20px;margin:2px 0">${done ? '✅' : r.ic}</div>
+      <div class="muted" style="font-size:11px">${esc(r.lb)}</div>
+    </div>`;
+  };
+  return `
+  <div class="card" style="margin-bottom:14px">
+    <div class="row" style="flex-wrap:wrap"><b>🎫 ${esc(SEASON.name || 'Pase de temporada')}</b>
+      <span class="badge b-gana">Nivel ${shown} / ${SEASON.levels || 0}</span>
+      <span class="badge b-info">${(me.xp||0).toLocaleString('es-AR')} XP</span></div>
+    <div class="muted" style="margin:6px 0 4px">Ganás XP con cada apuesta acertada (+${XP_WIN}) y quedando cerca (+${XP_NEAR}). La XP marca tu nivel de cuenta y desbloquea el pase.</div>
+    <div style="height:10px;border-radius:6px;background:var(--panel2);overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--green)"></div></div>
+    <div class="muted" style="font-size:11px;margin:4px 0 10px">Te faltan ${XP_PER_LEVEL - xpInLevel(me.xp)} XP para el nivel ${lvl + 1}</div>
+    <div class="row" style="gap:8px;overflow-x:auto;padding-bottom:4px">
+      ${Array.from({length: SEASON.levels || 0}, (_,i) => i+1).map(cell).join('')}
+    </div>
+  </div>`;
 }
 /* =====================================================================
    NOTIFICACIONES: campanita con lo nuevo + notificación del sistema
@@ -904,7 +996,7 @@ function applyAmbience(){
   const url = AMB.musicUrl || '';
   if (url){ if (musicEl.getAttribute('src') !== url) musicEl.setAttribute('src', url); }
   else musicEl.removeAttribute('src');
-  if (musicEl.paused && musicOn && url && _musicGesture) musicEl.play().catch(()=>{});
+  if (url){ tryPlayMusic(); setTimeout(tryPlayMusic, 400); }
   updateMusicBtn();
 }
 function toggleMusic(){
@@ -912,22 +1004,31 @@ function toggleMusic(){
   if (musicEl){ if (musicOn && musicEl.getAttribute('src')) musicEl.play().catch(()=>{}); else musicEl.pause(); }
   updateMusicBtn();
 }
-document.addEventListener('pointerdown', function once(){
-  _musicGesture = true;
-  if (musicOn && musicEl && musicEl.getAttribute('src') && musicEl.paused){ musicEl.play().catch(()=>{}); }
-  document.removeEventListener('pointerdown', once);
-});
+/* Fix: la música a veces no arrancaba sola al entrar. Ahora cualquier toque
+   (o volver a la app) reintenta reproducirla, sin necesidad de mutear/desmutear. */
+function tryPlayMusic(){
+  if (!musicOn || !musicEl) return;
+  if (!musicEl.getAttribute('src') || !musicEl.paused) return;
+  const pr = musicEl.play(); if (pr && pr.catch) pr.catch(()=>{});
+}
+document.addEventListener('pointerdown', () => { _musicGesture = true; tryPlayMusic(); }, { passive: true });
+document.addEventListener('touchstart', () => { _musicGesture = true; }, { passive: true });
+document.addEventListener('visibilitychange', () => { if (!document.hidden){ _musicGesture = true; tryPlayMusic(); } });
 let fxCanvas = null, fxRaf = null, fxType = 'none', fxParts = [], fxLast = 0;
 function fxResize(){ if (fxCanvas){ fxCanvas.width = innerWidth; fxCanvas.height = innerHeight; } }
 function newPart(anyY){
   const p = { x: Math.random()*innerWidth, y: anyY ? Math.random()*innerHeight : -24,
     vy: 1 + Math.random()*2, vx: (Math.random()-.5)*.8, rot: Math.random()*6.28,
     vr: (Math.random()-.5)*.12, size: 12 + Math.random()*14, ch: '', color: '' };
-  if (fxType === 'snow'){ p.ch = ['❄','❅','❆'][Math.floor(Math.random()*3)]; p.vy = .8 + Math.random()*1.4; }
-  else if (fxType === 'candy'){ p.ch = ['🍬','🍭'][Math.floor(Math.random()*2)]; }
-  else if (fxType === 'hearts'){ p.ch = ['💚','🤍'][Math.floor(Math.random()*2)]; }
-  else if (fxType === 'stars'){ p.ch = ['⭐','✨'][Math.floor(Math.random()*2)]; }
-  else if (fxType === 'confetti'){ p.color = ['#00e676','#ffd54f','#4fc3f7','#ff5252','#e040fb','#ffffff'][Math.floor(Math.random()*6)]; }
+  // los colores salen de la config del admin (config/ambience)
+  if (fxType === 'snow'){ p.ch = ['❄\uFE0E','❅','❆'][Math.floor(Math.random()*3)]; p.color = AMB.particleColor1 || '#e8f4ff'; p.vy = .8 + Math.random()*1.4; }
+  else if (fxType === 'candy'){ p.shape = 'candy'; p.color = AMB.particleColor1 || '#ff7ab8'; p.color2 = AMB.particleColor2 || '#ffd54f'; }
+  else if (fxType === 'hearts'){ p.ch = '\u2665\uFE0E'; p.color = AMB.particleColor1 || '#ff5252'; }
+  else if (fxType === 'stars'){ p.ch = '\u2605'; p.color = AMB.particleColor1 || '#ffd54f'; }
+  else if (fxType === 'confetti'){
+    const cs = [AMB.particleColor1, AMB.particleColor2, '#00e676','#ffd54f','#4fc3f7','#ff5252'].filter(Boolean);
+    p.color = cs[Math.floor(Math.random()*cs.length)];
+  }
   return p;
 }
 function startParticles(type){
@@ -955,8 +1056,17 @@ function startParticles(type){
     });
     fxParts.forEach(p => {
       ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot);
-      if (p.ch){ ctx.font = p.size + 'px serif'; ctx.fillText(p.ch, -p.size/2, p.size/2); }
-      else { ctx.fillStyle = p.color; ctx.fillRect(-p.size/2, -p.size/4, p.size, p.size/2); }
+      if (p.shape === 'candy'){
+        // caramelo dibujado: centro redondo + dos puntas, con los colores elegidos
+        ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(0, 0, p.size/2.6, 0, 6.29); ctx.fill();
+        ctx.fillStyle = p.color2 || '#ffd54f';
+        ctx.beginPath(); ctx.moveTo(p.size/2.6, 0); ctx.lineTo(p.size*0.9, -p.size/4); ctx.lineTo(p.size*0.9, p.size/4); ctx.closePath(); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(-p.size/2.6, 0); ctx.lineTo(-p.size*0.9, -p.size/4); ctx.lineTo(-p.size*0.9, p.size/4); ctx.closePath(); ctx.fill();
+      } else {
+        ctx.fillStyle = p.color || '#fff';
+        if (p.ch){ ctx.font = p.size + 'px serif'; ctx.fillText(p.ch, -p.size/2, p.size/2); }
+        else { ctx.fillRect(-p.size/2, -p.size/4, p.size, p.size/2); }
+      }
       ctx.restore();
     });
   };
@@ -1218,7 +1328,7 @@ function viewPredict(){
   if (t === 'campeones') body = predictChampions();
   if (t === 'premios') body = predictAwards();
   if (t === 'puntos') body = predictPoints();
-  $('view').innerHTML = `${eventBanners()}${betCloseBanner()}
+  $('view').innerHTML = `${eventBanners()}${betCloseBanner()}${seasonSection()}
     <div class="tabs" style="max-width:560px;margin-bottom:16px">
       ${tabs.map(x=>`<button class="${t===x?'on':''}" onclick="viewPredict.tab='${x}';renderView()">${tabLabels[x]}</button>`).join('')}
     </div>${body}`;
@@ -1545,6 +1655,7 @@ async function settlePointBets(eid){
   try {
     const batch = db.batch();
     const pays = {};
+    const xpByUser = {};
     bets.forEach(b => {
       if (!b.playerId) return;
       const p = byId(DB.players, b.playerId);
@@ -1556,11 +1667,13 @@ async function settlePointBets(eid){
       const status = diff === 0 ? 'ganada' : (payout > 0 ? 'cerca' : 'perdida');
       batch.update(db.collection('pointBets').doc(b.id), { status, actual, payout });
       if (payout > 0) pays[b.uid] = (pays[b.uid] || 0) + payout;
+      if (status === 'ganada') xpByUser[b.uid] = (xpByUser[b.uid]||0) + XP_WIN;
+      else if (status === 'cerca') xpByUser[b.uid] = (xpByUser[b.uid]||0) + XP_NEAR;
     });
     Object.entries(pays).forEach(([u, w]) => {
       const cur = DB.users.find(x => x.id === u);
       if (cur && w > 0){
-        batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
+        batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w, xp: (cur.xp||0) + (xpByUser[u]||0) });
         batch.set(db.collection('notices').doc(), { kind:'admin',
           text: `🏁 ${cur.publicName} acertó los puntos finales de un jugador y cobró ${coin(w)}`, author:'PING BET', createdAt: Date.now() });
       }
@@ -1825,7 +1938,7 @@ function viewShop(){
         <div style="flex:1"><b>Clásico verde</b> ${(!me.activeTheme)?'<span class="badge b-gana">En uso</span>':''}<br><span class="muted">Gratis · el tema original de PING BET</span></div>
         ${me.activeTheme?'<button class="btn sm ghost" onclick="buyTheme(\'__default__\')">Usar</button>':'<span class="badge b-gana">En uso</span>'}
       </div>
-      ${DB.themes.slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(t=>`<div class="list-item">
+      ${DB.themes.filter(t=>!t.exclusive).slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(t=>`<div class="list-item">
         <div class="row" style="gap:4px">${[t.accent||'#00e676', t.bg||'#070b09', t.panel||'#0f1712'].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${esc(c)};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</div>
         <div style="flex:1"><b>${esc(t.name)}</b> ${me.activeTheme===t.id?'<span class="badge b-gana">En uso</span>':themeOwned(t.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(t.price||0)>0?'Cuesta '+coin(t.price):'Gratis'}</span></div>
         ${me.activeTheme===t.id?'':`<button class="btn sm ${themeOwned(t.id)?'ghost':''}" onclick="buyTheme('${t.id}')">${themeOwned(t.id)?'Usar':'Comprar'}</button>`}
@@ -1835,7 +1948,7 @@ function viewShop(){
     <div class="card">
       <div class="muted" style="margin-bottom:12px">Bordes brillantes que rodean tu foto en toda la app. Se ven en tu perfil y cuando otros entran a verte.</div>
       ${(me.activeFrame)?`<div class="list-item"><div style="flex:1"><b>Sin marco</b><br><span class="muted">Tu foto normal, sin borde</span></div><button class="btn sm ghost" onclick="setActiveCosmetic('frames','')">Quitar marco</button></div>`:''}
-      ${DB.frames.slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(f=>`<div class="list-item">
+      ${DB.frames.filter(f=>!f.exclusive).slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(f=>`<div class="list-item">
         ${f.image
           ? `<span class="avatar-framed"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span><img class="avatar-frame-img" src="${f.image}" alt=""></span>`
           : `<span class="avatar-frame" style="--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span></span>`}
@@ -1847,7 +1960,7 @@ function viewShop(){
     <div class="card">
       <div class="muted" style="margin-bottom:12px">Un cartel de color arriba de tu perfil. Los demás lo ven cuando entran a tu perfil.</div>
       ${(me.activeBanner)?`<div class="list-item"><div style="flex:1"><b>Sin banner</b><br><span class="muted">Tu perfil normal</span></div><button class="btn sm ghost" onclick="setActiveCosmetic('banners','')">Quitar banner</button></div>`:''}
-      ${DB.banners.slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(b=>`<div class="list-item">
+      ${DB.banners.filter(b=>!b.exclusive).slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(b=>`<div class="list-item">
         <span style="width:56px;height:30px;border-radius:8px;display:inline-block;${b.image?`background:url('${b.image}') center/cover`:`background:linear-gradient(115deg, ${esc(b.c1||'#00e676')}, ${esc(b.c2||'#065f46')})`};border:1px solid var(--line2)"></span>
         <div style="flex:1"><b>${esc(b.name)}</b> ${me.activeBanner===b.id?'<span class="badge b-gana">En uso</span>':(me.banners||[]).includes(b.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(b.price||0)>0?'Cuesta '+coin(b.price):'Gratis'}</span></div>
         ${me.activeBanner===b.id?'':`<button class="btn sm ${(me.banners||[]).includes(b.id)?'ghost':''}" onclick="buyCosmetic('banners','${b.id}')">${(me.banners||[]).includes(b.id)?'Usar':'Comprar'}</button>`}
@@ -1945,6 +2058,7 @@ function viewProfile(){
         <span class="chip pendiente">🔥 Racha: ${(me.loginStreak||0)} día${(me.loginStreak||0)===1?'':'s'} seguidos</span>
         <span class="chip pendiente">🎯 ${userStats(me).won} aciertos</span>
         <span class="chip pendiente">📊 ${userStats(me).pct}% de acierto</span>
+        <span class="chip cerca">⭐ Nivel ${levelOf(me.xp)} · ${(me.xp||0).toLocaleString('es-AR')} XP</span>
       </div>
       </div>
     </div>
@@ -2022,6 +2136,7 @@ const ADMIN_TABS = [
   ['ach','Logros y premios'],['shop','Tienda'],['reds','Canjes'],['notices','Avisos'],
   ['users','Usuarios'],['invites','Invitaciones'],['themes','Temas'],['events','Eventos'],['players','Jugadores'],
   ['amb','🎵 Ambiente'],['cosm','Cosméticos'],['extras','Incentivos'],
+  ['season','🎫 Pase'],['gifts','🎁 Regalos'],
   ['backup','Copia de seguridad']
 ];
 function viewAdmin(){
@@ -2034,7 +2149,8 @@ function viewAdmin(){
               ach:adminAch, shop:adminShop, reds:adminReds, notices:adminNotices,
               users:adminUsers, invites:adminInvites, themes:adminThemes, events:adminEvents,
               amb:adminAmbience, cosm:adminCosmetics, players:adminPlayers,
-              extras:adminExtras, backup:adminBackup }[viewAdmin.tab];
+              extras:adminExtras, season:adminSeason, gifts:adminGifts,
+              backup:adminBackup }[viewAdmin.tab];
   $('view').innerHTML = tabsHtml + f();
 }
 const eraOpts = sel => sortedEras()
@@ -2271,13 +2387,14 @@ async function doSettleComp(id){
       points: POINTS[type], label: c.name, createdAt: Date.now() });
     const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
     const winByUser = {};
+    const xpByUser = {};
     preds.forEach(p => {
       batch.update(db.collection('predictions').doc(p.id), { status: p.pick === champId ? 'ganada' : 'perdida', settledAt: Date.now() });
-      if (p.pick === champId) winByUser[p.uid] = (winByUser[p.uid]||0) + Math.round(p.stake * p.odds);
+      if (p.pick === champId){ winByUser[p.uid] = (winByUser[p.uid]||0) + Math.round(p.stake * p.odds); xpByUser[p.uid] = (xpByUser[p.uid]||0) + XP_WIN; }
     });
     Object.entries(winByUser).forEach(([u,w]) => {
       const cur = DB.users.find(x=>x.id===u);
-      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
+      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w, xp: (cur.xp||0) + (xpByUser[u]||0) });
     });
     winNoticesToBatch(batch, winByUser, `acertó ${c.name}`);
     // guardo quién cobró qué, para poder revertir si se cargó mal
@@ -2389,20 +2506,22 @@ async function doFinishMatch(id){
     batch.update(db.collection('matches').doc(id), { status:'finalizado', scoreA:sA, scoreB:sB });
     const preds = DB.predictions.filter(p=>p.targetId===id && p.status==='pendiente');
     const winByUser = {};
+    const xpByUser = {};
     preds.forEach(p => {
-      let st = 'perdida', pay = 0;
+      let st = 'perdida', pay = 0, xpGain = 0;
       if (p.pick === 'E'){
-        if (p.pickA === sA && p.pickB === sB){ st = 'ganada'; pay = Math.round(p.stake * p.odds); }
-        else if (Math.abs((p.pickA||0)-sA) <= 1 && Math.abs((p.pickB||0)-sB) <= 1){ st = 'cerca'; pay = Math.round(p.stake * p.odds * NEAR_PCT); }
-      } else if (p.pick === result){ st = 'ganada'; pay = Math.round(p.stake * p.odds); }
+        if (p.pickA === sA && p.pickB === sB){ st = 'ganada'; pay = Math.round(p.stake * p.odds); xpGain = XP_WIN; }
+        else if (Math.abs((p.pickA||0)-sA) <= 1 && Math.abs((p.pickB||0)-sB) <= 1){ st = 'cerca'; pay = Math.round(p.stake * p.odds * NEAR_PCT); xpGain = XP_NEAR; }
+      } else if (p.pick === result){ st = 'ganada'; pay = Math.round(p.stake * p.odds); xpGain = XP_WIN; }
       batch.update(db.collection('predictions').doc(p.id), { status: st, settledAt: Date.now() });
       if (pay > 0) winByUser[p.uid] = (winByUser[p.uid]||0) + pay;
+      if (xpGain > 0) xpByUser[p.uid] = (xpByUser[p.uid]||0) + xpGain;
     });
     Object.entries(winByUser).forEach(([u,w]) => {
       const cur = DB.users.find(x=>x.id===u);
-      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w });
+      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w, xp: (cur.xp||0) + (xpByUser[u]||0) });
     });
-    winNoticesToBatch(batch, winByUser, `acertó ${m0.title ? '"'+m0.title+'" (' : '('}${cName(m0.teamA)} ${sA}-${sB} ${cName(m0.teamB)})`);
+    winNoticesToBatch(batch, winByUser, `acertó ${m0.title ? '"'+m0.title+'"' : ''} (${cName(m0.teamA)} ${sA}-${sB} ${cName(m0.teamB)})`);
     // guardo quién cobró qué, para poder revertir si se cargó mal
     batch.update(db.collection('matches').doc(id), { settled: { at: Date.now(), payouts: winByUser } });
     await batch.commit();
@@ -2928,7 +3047,12 @@ function adminAmbience(){
     <div class="muted" style="margin-bottom:10px">El efecto que cae por toda la pantalla para todos. Cambialo según la fecha: nieve en Navidad, caramelos en Halloween, confeti para un evento especial. Podés dejarlo en "Sin partículas" cuando quieras.</div>
     <label class="f">EFECTO ACTIVO</label>
     <select id="ambParts">${PARTICLE_TYPES.map(p=>`<option value="${p[0]}" ${(a.particles||'none')===p[0]?'selected':''}>${p[1]}</option>`).join('')}</select>
-    <br><button class="btn" style="margin-top:10px" onclick="saveAmbience({particles: $('ambParts').value})">Guardar partículas</button>
+    <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap">
+      <label class="muted" style="font-size:12px">Color 1 <input id="ambC1" type="color" value="${esc(a.particleColor1||'#e8f4ff')}" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      <label class="muted" style="font-size:12px">Color 2 <input id="ambC2" type="color" value="${esc(a.particleColor2||'#ffd54f')}" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:4px">Los copos usan el Color 1; los caramelos usan Color 1 y Color 2; el confeti mezcla los dos con los colores clásicos.</div>
+    <br><button class="btn" style="margin-top:10px" onclick="saveAmbience({particles: $('ambParts').value, particleColor1: $('ambC1').value, particleColor2: $('ambC2').value})">Guardar partículas</button>
   </div>`;
 }
 async function saveAmbience(patch){
@@ -3071,6 +3195,203 @@ async function adminSaveLoginCfg(){
       pointMult: mult, pointMultNear: multNear, updatedAt: Date.now() });
     toast('Configuración guardada');
   } catch(err){ toast('Error al guardar: '+err.message); }
+}
+
+/* =====================================================================
+   ADMIN: PASE DE TEMPORADA (XP, niveles y recompensas)
+===================================================================== */
+const SEASON_ITEM_TYPE = { frame:['frames','🖼️ marco'], banner:['banners','🎌 banner'], theme:['themes','🎨 tema'] };
+function spValOptions(type, value){
+  if (type === 'none') return '<option value="">—</option>';
+  if (type === 'coins') return [10,25,50,75,100,150,200,300].map(n=>`<option value="${n}" ${+value===n?'selected':''}>${n} monedas</option>`).join('');
+  const col = SEASON_ITEM_TYPE[type][0];
+  const items = DB[col].slice();
+  if (!items.length) return `<option value="">(no hay ${SEASON_ITEM_TYPE[type][1]}s creados)</option>`;
+  return items.map(i=>`<option value="${i.id}" ${value===i.id?'selected':''}>${i.exclusive?'⭐ ':''}${esc(i.name)}</option>`).join('');
+}
+function adminSeason(){
+  const s = SEASON || {};
+  const levels = Math.max(1, Math.min(100, s.levels || 10));
+  const rewards = s.rewards || [];
+  const xpToNext = XP_PER_LEVEL - xpInLevel(me.xp||0);
+  return `
+  <div class="card" style="max-width:600px">
+    <h3>🎫 Pase de temporada</h3>
+    <div class="muted" style="margin-bottom:10px">
+      El pase se avanza con XP: ganar una apuesta da ${XP_WIN} XP y quedar cerca da ${XP_NEAR} XP.
+      Cada nivel pide ${XP_PER_LEVEL} XP. La XP también marca el nivel de la cuenta (se ve en el perfil).
+      Las recompensas se otorgan solas cuando el jugador sube de nivel.
+    </div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+      <label class="muted" style="font-size:13px"><input id="spActive" type="checkbox" ${s.active?'checked':''} style="width:auto"> Pase activo (se ve en Pronósticos)</label>
+    </div>
+    <label class="f">NOMBRE (opcional)</label><input id="spName" value="${esc(s.name||'')}" maxlength="40" placeholder="Ej: Pase de Verano">
+    <label class="f">CANTIDAD DE NIVELES (1 a 100)</label><input id="spLevels" type="number" min="1" max="100" value="${levels}">
+    <br><button class="btn" style="margin-top:10px" onclick="saveSeasonBase()">Guardar pase</button>
+    <span class="muted" style="font-size:12px;margin-left:8px">Tu cuenta: nivel ${levelOf(me.xp||0)} · te faltan ${xpToNext} XP para el próximo</span>
+  </div>
+  <div class="card" style="max-width:600px;margin-top:12px">
+    <h3>🎁 Recompensas por nivel</h3>
+    <div class="muted" style="margin-bottom:10px">Elegí qué recibe cada jugador al alcanzar cada nivel. Podés dejar niveles vacíos (sin recompensa).</div>
+    ${Array.from({length:levels},(_,i)=>i+1).map(l=>{
+      const r = rewards[l-1] || { type:'none', value:'' };
+      return `<div class="row" style="gap:8px;margin-bottom:6px;flex-wrap:wrap;align-items:center">
+        <span class="badge" style="min-width:64px;text-align:center">Nivel ${l}</span>
+        <select id="spType_${l}" onchange="spFill(${l})" style="flex:1;min-width:130px">
+          ${[['none','— Nada —'],['coins','🪙 Monedas'],['frame','🖼️ Marco'],['banner','🎌 Banner'],['theme','🎨 Tema']]
+            .map(t=>`<option value="${t[0]}" ${r.type===t[0]?'selected':''}>${t[1]}</option>`).join('')}
+        </select>
+        <select id="spVal_${l}" style="flex:1;min-width:150px" ${(r.type||'none')==='none'?'disabled':''}>${spValOptions(r.type||'none', r.value)}</select>
+      </div>`;
+    }).join('')}
+    <br><button class="btn" onclick="saveSeasonRewards()">Guardar recompensas</button>
+  </div>
+  <div class="card" style="max-width:600px;margin-top:12px">
+    <h3>⭐ Ítems exclusivos del pase</h3>
+    <div class="muted" style="margin-bottom:10px">
+      Creá marcos, banners o temas SOLO para el pase: no aparecen en la Tienda y no se pueden comprar.
+      Solo se consiguen subiendo de nivel en el pase (o si los regalás desde la pestaña 🎁 Regalos).
+    </div>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <button class="btn" onclick="adminExclusiveItem('frame')">⭐ Nuevo marco exclusivo</button>
+      <button class="btn" onclick="adminExclusiveItem('banner')">⭐ Nuevo banner exclusivo</button>
+      <button class="btn" onclick="adminExclusiveItem('theme')">⭐ Nuevo tema exclusivo</button>
+    </div>
+    <div class="muted" style="font-size:12px;margin-top:8px">Exclusivos actuales: ${[...DB.frames,...DB.banners,...DB.themes].filter(i=>i.exclusive).map(i=>esc(i.name)).join(', ') || 'ninguno todavía'}</div>
+  </div>`;
+}
+function spFill(l){
+  const t = $('spType_'+l), v = $('spVal_'+l);
+  if (!t || !v) return;
+  const type = t.value;
+  if (type === 'none'){ v.innerHTML = '<option value="">—</option>'; v.disabled = true; return; }
+  v.disabled = false;
+  v.innerHTML = spValOptions(type, '');
+}
+async function saveSeasonBase(){
+  const levels = Math.max(1, Math.min(100, parseInt($('spLevels').value||'10',10)||10));
+  try {
+    await db.collection('config').doc('season').set({ active: !!$('spActive').checked, name: $('spName').value.trim(), levels, updatedAt: Date.now() }, { merge: true });
+    toast('Pase guardado');
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+async function saveSeasonRewards(){
+  const levels = Math.max(1, Math.min(100, (SEASON||{}).levels || 10));
+  const rewards = [];
+  for (let l=1; l<=levels; l++){
+    const t = $('spType_'+l); if (!t) break;
+    const type = t.value;
+    if (type === 'none'){ rewards.push({ type:'none', value:'' }); continue; }
+    const val = $('spVal_'+l).value;
+    if (!val){ rewards.push({ type:'none', value:'' }); continue; }
+    rewards.push({ type, value: type === 'coins' ? parseInt(val,10)||0 : val });
+  }
+  if (!confirm(`¿Guardar las recompensas de los ${levels} niveles del pase?`)) return;
+  try {
+    await db.collection('config').doc('season').set({ rewards, updatedAt: Date.now() }, { merge: true });
+    toast('Recompensas del pase guardadas');
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+function adminExclusiveItem(type){
+  const lbl = { frame:'marco', banner:'banner', theme:'tema' }[type];
+  openModal(`<h3>⭐ Nuevo ${lbl} exclusivo del pase</h3>
+    <label class="f">NOMBRE</label><input id="exName" maxlength="30" placeholder="Nombre del ${lbl}">
+    <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+      <label class="muted" style="font-size:12px">Color 1 <input id="exC1" type="color" value="#ffd54f" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      <label class="muted" style="font-size:12px">Color 2 <input id="exC2" type="color" value="#7c4dff" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+    </div>
+    ${type !== 'theme' ? `
+    <label class="f" style="margin-top:10px">IMAGEN (opcional; ${type==='frame' ? 'PNG cuadrado 200×200 con el CENTRO transparente, solo el aro' : 'horizontal de 1000×300 aprox.'})</label>
+    <input id="exImg" type="file" accept="image/*">` : ''}
+    <div class="actions">
+      <button class="btn ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn" onclick="doExclusiveItem('${type}')">Crear exclusivo</button>
+    </div>`);
+}
+async function doExclusiveItem(type){
+  const name = $('exName').value.trim();
+  if (!name) return toast('Poné un nombre', true);
+  const col = { frame:'frames', banner:'banners', theme:'themes' }[type];
+  const doc = { name, exclusive: true, price: 0, createdAt: Date.now(),
+    color1: $('exC1').value, color2: $('exC2').value };
+  try {
+    if (type !== 'theme' && $('exImg').files[0]){
+      doc.image = await fileToDataUrl($('exImg').files[0], type === 'frame' ? 400 : 900, type === 'frame' ? .8 : .72, type === 'frame');
+    }
+    await db.collection(col).add(doc);
+    toast(`${name} creado: solo se consigue por el pase o regalos`);
+    closeModal();
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+
+/* =====================================================================
+   ADMIN: REGALOS (mandar monedas o ítems a uno o a todos)
+===================================================================== */
+function adminGifts(){
+  const users = DB.users.slice().sort((a,b)=>(a.publicName||'').localeCompare(b.publicName||''));
+  return `
+  <div class="card" style="max-width:600px">
+    <h3>🎁 Enviar un regalo</h3>
+    <div class="muted" style="margin-bottom:10px">
+      Mandá monedas o un ítem (marco, banner o tema, incluso los ⭐ exclusivos del pase) a un jugador
+      o a todos los participantes. El regalo llega al instante y aparece en la campanita 🔔.
+    </div>
+    <label class="f">PARA QUIÉN</label>
+    <select id="gtTo">
+      <option value="all">🎉 Todos los participantes (${users.length})</option>
+      ${users.map(u=>`<option value="${u.id}">${esc(u.publicName||u.email||u.id)}</option>`).join('')}
+    </select>
+    <label class="f">QUÉ REGALAR</label>
+    <select id="gtType" onchange="giftFill()">
+      <option value="coins">🪙 Monedas</option>
+      <option value="frame">🖼️ Marco</option>
+      <option value="banner">🎌 Banner</option>
+      <option value="theme">🎨 Tema</option>
+    </select>
+    <label class="f">CANTIDAD / ÍTEM</label>
+    <div id="gtValWrap"><input id="gtVal" type="number" min="1" placeholder="Cantidad de monedas (ej: 50)"></div>
+    <br><button class="btn" style="margin-top:10px" onclick="doSendGift()">Enviar regalo</button>
+  </div>`;
+}
+function giftFill(){
+  const wrap = $('gtValWrap'); if (!wrap) return;
+  const type = $('gtType').value;
+  if (type === 'coins'){
+    wrap.innerHTML = `<input id="gtVal" type="number" min="1" placeholder="Cantidad de monedas (ej: 50)">`;
+    return;
+  }
+  const col = { frame:'frames', banner:'banners', theme:'themes' }[type];
+  const items = DB[col].slice();
+  wrap.innerHTML = items.length
+    ? `<select id="gtVal">${items.map(i=>`<option value="${i.id}">${i.exclusive?'⭐ ':''}${esc(i.name)}</option>`).join('')}</select>`
+    : `<div class="muted">No hay ${ {frame:'marcos',banner:'banners',theme:'temas'}[type] } creados todavía.</div>`;
+}
+async function doSendGift(){
+  const to = $('gtTo').value, type = $('gtType').value;
+  let value = null;
+  if (type === 'coins'){
+    value = Math.max(1, parseInt(($('gtVal')||{}).value||'0',10)||0);
+    if (!value) return toast('Poné una cantidad de monedas', true);
+  } else {
+    value = ($('gtVal')||{}).value || '';
+    if (!value) return toast('No hay ítems de ese tipo para regalar', true);
+  }
+  const targets = to === 'all' ? DB.users.slice() : [byId(DB.users, to)].filter(Boolean);
+  if (!targets.length) return toast('No hay destinatarios', true);
+  const what = type === 'coins' ? coin(value) : esc((byId(DB[type==='frame'?'frames':type==='banner'?'banners':'themes'], value)||{}).name || 'un ítem');
+  if (!confirm(`Regalar ${what} a ${to === 'all' ? 'TODOS los participantes (' + targets.length + ')' : targets[0].publicName}. ¿Seguro?`)) return;
+  try {
+    const batch = db.batch();
+    targets.forEach(u => {
+      if (type === 'coins') batch.update(db.collection('users').doc(u.id), { coins: (u.coins||0) + value });
+      else batch.update(db.collection('users').doc(u.id),
+        { [type === 'frame' ? 'frames' : type === 'banner' ? 'banners' : 'themes']: firebase.firestore.FieldValue.arrayUnion(value) });
+    });
+    batch.set(db.collection('notices').doc(), { kind:'admin', author:'PING BET', createdAt: Date.now(),
+      text: `🎁 ${to === 'all' ? 'Todos los participantes recibieron' : (targets[0].publicName||'Un jugador') + ' recibió'} un regalo del administrador: ${what}` });
+    await batch.commit();
+    toast('Regalo enviado');
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
 }
 
 /* =====================================================================
