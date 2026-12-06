@@ -503,7 +503,7 @@ function openProfile(id){
   const st = userStats(u);
   const show = (u.showcase || []).map(medalById).filter(Boolean);
   const earned = medalIdsFor(u);
-  const bnSt = bn ? (bn.image ? `background:url('${bn.image}') center/cover` : `background:linear-gradient(115deg, ${esc(bn.c1)}, ${esc(bn.c2)})`) : '';
+  const bnSt = bn ? (bn.image ? `background:url('${bn.image}') center/cover` : `background:linear-gradient(115deg, ${esc(bn.c1 || bn.color1 || '#00e676')}, ${esc(bn.c2 || bn.color2 || '#065f46')})`) : '';
   openModal(`<h3>👤 Perfil de ${esc(u.publicName)}</h3>
     ${bn?`<div class="profile-banner" style="height:84px;${bnSt};margin-bottom:10px"></div>`:''}
     <div class="row" style="gap:14px">
@@ -664,6 +664,7 @@ function init(){
 }
 function startListeners(myUid){
   authUnsub = [];
+  syncServerTime();   // para sincronizar la música entre dispositivos
   const on = (col, key, arrFn) => {
     authUnsub.push(db.collection(col).onSnapshot(s => {
       DB[key] = s.docs.map(d => ({ id: d.id, ...d.data() }));
@@ -1125,28 +1126,75 @@ async function toggleShowcase(mid){
 let AMB = {};
 const PARTICLE_TYPES = [['none','Sin partículas'],['snow','❄️ Nieve (Navidad)'],['candy','🍬 Caramelos (Halloween)'],
   ['confetti','🎉 Confeti (eventos)'],['hearts','💚 Corazones'],['stars','⭐ Estrellas']];
-let musicEl = null, musicOn = localStorage.getItem('pb_music') !== 'off', _musicGesture = false;
+let musicEl = null, musicOn = localStorage.getItem('pb_music') !== 'off', _musicGesture = false, _musicRetry = null;
 function applyAmbience(){
   startParticles(AMB.particles || 'none');
-  if (!musicEl){ musicEl = document.createElement('audio'); musicEl.loop = true; musicEl.preload = 'none'; document.body.appendChild(musicEl); }
+  if (!musicEl){
+    musicEl = document.createElement('audio'); musicEl.loop = true; musicEl.preload = 'none'; document.body.appendChild(musicEl);
+    // en cuanto el audio esté listo para sonar, arrancarlo sin esperar a que el usuario toque
+    musicEl.addEventListener('canplay', () => tryPlayMusic());
+    musicEl.addEventListener('play', () => musicResync(true));
+  }
   const url = AMB.musicUrl || '';
   if (url){ if (musicEl.getAttribute('src') !== url) musicEl.setAttribute('src', url); }
   else musicEl.removeAttribute('src');
-  if (url){ tryPlayMusic(); setTimeout(tryPlayMusic, 400); }
+  if (url){ tryPlayMusic(); setTimeout(tryPlayMusic, 400); scheduleMusicRetry(); }
   updateMusicBtn();
 }
 function toggleMusic(){
   musicOn = !musicOn; localStorage.setItem('pb_music', musicOn ? 'on' : 'off');
-  if (musicEl){ if (musicOn && musicEl.getAttribute('src')) musicEl.play().catch(()=>{}); else musicEl.pause(); }
+  if (musicEl){ if (musicOn && musicEl.getAttribute('src')) tryPlayMusic(true); else musicEl.pause(); }
   updateMusicBtn();
 }
 /* Fix: la música a veces no arrancaba sola al entrar. Ahora cualquier toque
    (o volver a la app) reintenta reproducirla, sin necesidad de mutear/desmutear. */
-function tryPlayMusic(){
-  if (!musicOn || !musicEl) return;
-  if (!musicEl.getAttribute('src') || !musicEl.paused) return;
-  const pr = musicEl.play(); if (pr && pr.catch) pr.catch(()=>{});
+/* Música sincronizada: todos los dispositivos escuchan la MISMA parte de la canción.
+   Se calcula con el reloj del servidor de Firebase y se busca esa posición del audio. */
+let _serverOffset = 0;
+async function syncServerTime(){
+  try {
+    const t0 = Date.now();
+    const snap = await db.collection('config').doc('ambience').get({ source: 'server' });
+    const t1 = Date.now();
+    if (snap.readTime && snap.readTime.toMillis) _serverOffset = snap.readTime.toMillis() - (t0 + t1) / 2;
+  } catch(e){}
 }
+function musicSyncPos(){
+  if (!AMB.musicSync || !(+AMB.musicDur > 0)) return -1;
+  const dur = +AMB.musicDur;
+  return (((Date.now() + _serverOffset) / 1000) % dur + dur) % dur;
+}
+function musicResync(force){
+  if (!musicEl || musicEl.paused) return;
+  const pos = musicSyncPos();
+  if (pos < 0) return;
+  if (force || Math.abs((musicEl.currentTime || 0) - pos) > 2){
+    try { musicEl.currentTime = pos; } catch(e){}
+  }
+}
+function tryPlayMusic(force){
+  if (!musicOn || !musicEl) return;
+  if (!musicEl.getAttribute('src') || (!musicEl.paused && !force)) return;
+  const pr = musicEl.play();
+  if (pr && pr.then) pr.then(() => { musicResync(true); stopMusicRetry(); }).catch(() => scheduleMusicRetry());
+  else if (pr && pr.catch) pr.catch(()=>{});
+}
+/* Si el navegador frenó el arranque (autoplay bloqueado, audio cargando a medias, etc.)
+   se reintenta solo cada 1,5 s durante un minuto: ya no hace falta mutear/desmutear. */
+function scheduleMusicRetry(){
+  if (_musicRetry) return;
+  let tries = 0;
+  _musicRetry = setInterval(() => {
+    tries++;
+    if (!musicOn || !musicEl || !musicEl.getAttribute('src')){ stopMusicRetry(); return; }
+    if (!musicEl.paused && musicEl.currentTime > 0){ stopMusicRetry(); return; }
+    const pr = musicEl.play();
+    if (pr && pr.then) pr.then(() => { musicResync(true); stopMusicRetry(); }).catch(()=>{});
+    if (tries > 40) stopMusicRetry();
+  }, 1500);
+}
+function stopMusicRetry(){ if (_musicRetry){ clearInterval(_musicRetry); _musicRetry = null; } }
+setInterval(() => { if (musicOn) musicResync(false); }, 90000);   // corrige desvíos cada 90 s
 document.addEventListener('pointerdown', () => { _musicGesture = true; tryPlayMusic(); }, { passive: true });
 document.addEventListener('touchstart', () => { _musicGesture = true; }, { passive: true });
 document.addEventListener('visibilitychange', () => { if (!document.hidden){ _musicGesture = true; tryPlayMusic(); } });
@@ -2068,38 +2116,38 @@ function viewShop(){
     </div>
     <div class="sec-title">🎨 Temas del HUD</div>
     <div class="card">
-      <div class="muted" style="margin-bottom:12px">Personalizá los colores de la app. Los temas los define el administrador y se compran con monedas (una vez comprados, son tuyos para siempre).</div>
+      <div class="muted" style="margin-bottom:12px">Personalizá los colores de la app. Los temas los define el administrador y se compran con monedas. Una vez comprados, los equipás desde <b>Perfil → Tu estilo</b>.</div>
       <div class="list-item">
         <div class="row" style="gap:4px">${['#00e676','#070b09','#0f1712'].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${c};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</div>
         <div style="flex:1"><b>Clásico verde</b> ${(!me.activeTheme)?'<span class="badge b-gana">En uso</span>':''}<br><span class="muted">Gratis · el tema original de PING BET</span></div>
-        ${me.activeTheme?'<button class="btn sm ghost" onclick="buyTheme(\'__default__\')">Usar</button>':'<span class="badge b-gana">En uso</span>'}
+        ${me.activeTheme?'<span class="badge b-info">Disponible</span>':''}
       </div>
       ${DB.themes.filter(t=>!t.exclusive).slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(t=>`<div class="list-item">
         <div class="row" style="gap:4px">${[t.accent||'#00e676', t.bg||'#070b09', t.panel||'#0f1712'].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${esc(c)};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</div>
         <div style="flex:1"><b>${esc(t.name)}</b> ${me.activeTheme===t.id?'<span class="badge b-gana">En uso</span>':themeOwned(t.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(t.price||0)>0?'Cuesta '+coin(t.price):'Gratis'}</span></div>
-        ${me.activeTheme===t.id?'':`<button class="btn sm ${themeOwned(t.id)?'ghost':''}" onclick="buyTheme('${t.id}')">${themeOwned(t.id)?'Usar':'Comprar'}</button>`}
+        ${themeOwned(t.id)?'':`<button class="btn sm" onclick="buyTheme('${t.id}')">Comprar</button>`}
       </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay temas custom. El administrador puede crearlos en Admin → Temas.</div>'}
     </div>
     <div class="sec-title">🖼️ Marcos para tu foto de perfil</div>
     <div class="card">
-      <div class="muted" style="margin-bottom:12px">Bordes brillantes que rodean tu foto en toda la app. Se ven en tu perfil y cuando otros entran a verte.</div>
+      <div class="muted" style="margin-bottom:12px">Bordes brillantes que rodean tu foto en toda la app. Se compran con monedas (o salen del pase) y los equipás desde <b>Perfil → Tu estilo</b>.</div>
       ${(me.activeFrame)?`<div class="list-item"><div style="flex:1"><b>Sin marco</b><br><span class="muted">Tu foto normal, sin borde</span></div><button class="btn sm ghost" onclick="setActiveCosmetic('frames','')">Quitar marco</button></div>`:''}
       ${DB.frames.filter(f=>!f.exclusive).slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(f=>`<div class="list-item">
         ${f.image
           ? `<span class="avatar-framed"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span><img class="avatar-frame-img" src="${f.image}" alt=""></span>`
           : `<span class="avatar-frame" style="--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span></span>`}
         <div style="flex:1"><b>${esc(f.name)}</b> ${me.activeFrame===f.id?'<span class="badge b-gana">En uso</span>':(me.frames||[]).includes(f.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(f.price||0)>0?'Cuesta '+coin(f.price):'Gratis'}</span></div>
-        ${me.activeFrame===f.id?'':`<button class="btn sm ${(me.frames||[]).includes(f.id)?'ghost':''}" onclick="buyCosmetic('frames','${f.id}')">${(me.frames||[]).includes(f.id)?'Usar':'Comprar'}</button>`}
+        ${(me.frames||[]).includes(f.id)?'':`<button class="btn sm" onclick="buyCosmetic('frames','${f.id}')">Comprar</button>`}
       </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay marcos. El administrador puede crearlos en Admin → Cosméticos.</div>'}
     </div>
     <div class="sec-title">🎌 Banners para tu perfil</div>
     <div class="card">
-      <div class="muted" style="margin-bottom:12px">Un cartel de color arriba de tu perfil. Los demás lo ven cuando entran a tu perfil.</div>
+      <div class="muted" style="margin-bottom:12px">Un cartel de color arriba de tu perfil. Se compra con monedas (o sale del pase) y lo equipás desde <b>Perfil → Tu estilo</b>.</div>
       ${(me.activeBanner)?`<div class="list-item"><div style="flex:1"><b>Sin banner</b><br><span class="muted">Tu perfil normal</span></div><button class="btn sm ghost" onclick="setActiveCosmetic('banners','')">Quitar banner</button></div>`:''}
       ${DB.banners.filter(b=>!b.exclusive).slice().sort((a,b)=>(a.price||0)-(b.price||0)).map(b=>`<div class="list-item">
         <span style="width:56px;height:30px;border-radius:8px;display:inline-block;${b.image?`background:url('${b.image}') center/cover`:`background:linear-gradient(115deg, ${esc(b.c1||'#00e676')}, ${esc(b.c2||'#065f46')})`};border:1px solid var(--line2)"></span>
         <div style="flex:1"><b>${esc(b.name)}</b> ${me.activeBanner===b.id?'<span class="badge b-gana">En uso</span>':(me.banners||[]).includes(b.id)?'<span class="badge b-info">Comprado</span>':''}<br><span class="muted">${(b.price||0)>0?'Cuesta '+coin(b.price):'Gratis'}</span></div>
-        ${me.activeBanner===b.id?'':`<button class="btn sm ${(me.banners||[]).includes(b.id)?'ghost':''}" onclick="buyCosmetic('banners','${b.id}')">${(me.banners||[]).includes(b.id)?'Usar':'Comprar'}</button>`}
+        ${(me.banners||[]).includes(b.id)?'':`<button class="btn sm" onclick="buyCosmetic('banners','${b.id}')">Comprar</button>`}
       </div>`).join('') || '<div class="muted" style="margin-top:4px">Todavía no hay banners. El administrador puede crearlos en Admin → Cosméticos.</div>'}
     </div>
     <div class="sec-title">📜 Historial de canjes</div>
@@ -2163,6 +2211,14 @@ async function setActiveCosmetic(col, id){
   try { await db.collection('users').doc(uid()).update({ [activeKey]: id }); renderView(); }
   catch(e){ toast('No se pudo cambiar: ' + (e.message||e), true); }
 }
+async function setActiveTheme(id){
+  try {
+    await db.collection('users').doc(uid()).update({ activeTheme: id === '__default__' ? '' : id });
+    applyTheme(); renderView();
+    toast(id === '__default__' ? 'Volviste al tema clásico' : 'Tema activado');
+  }
+  catch(e){ toast('No se pudo cambiar: ' + (e.message||e), true); }
+}
 
 /* =====================================================================
    VISTA: PERFIL
@@ -2176,7 +2232,7 @@ function viewProfile(){
   const earned = medalIdsFor(me);
   const show = (me.showcase || []).map(medalById).filter(Boolean);
   const missing = MEDALS.filter(m => !earned.includes(m.id));
-  const bnSt = bn ? (bn.image ? `background:url('${bn.image}') center/cover` : `background:linear-gradient(115deg, ${esc(bn.c1)}, ${esc(bn.c2)})`) : '';
+  const bnSt = bn ? (bn.image ? `background:url('${bn.image}') center/cover` : `background:linear-gradient(115deg, ${esc(bn.c1 || bn.color1 || '#00e676')}, ${esc(bn.c2 || bn.color2 || '#065f46')})`) : '';
   $('view').innerHTML = `
     <div class="card" style="padding:0;overflow:hidden">
       ${bn?`<div class="profile-banner" style="${bnSt}"></div>`:''}
@@ -2197,6 +2253,48 @@ function viewProfile(){
         <span class="chip cerca">⭐ Nivel ${levelOf(me.xp)} · ${(me.xp||0).toLocaleString('es-AR')} XP</span>
       </div>
       </div>
+    </div>
+    <div class="sec-title">🎨 Tu estilo (equipá lo conseguido)</div>
+    <div class="card">
+      <div class="muted" style="margin-bottom:10px">Todo lo que compraste en la Tienda o te dio un pase está acá. Tocá "Usar" en lo que quieras poner; lo que elijas se ve en toda la app y en tu perfil público.</div>
+      <h3 style="margin:4px 0 8px">🎨 Tema de la app</h3>
+      <div class="list-item">
+        <div class="row" style="gap:4px">${['#00e676','#070b09','#0f1712'].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${c};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</div>
+        <div style="flex:1"><b>Clásico verde</b><br><span class="muted">El tema original de PING BET</span></div>
+        ${(!me.activeTheme)?'<span class="badge b-gana">En uso</span>':'<button class="btn sm ghost" onclick="setActiveTheme(\'__default__\')">Usar</button>'}
+      </div>
+      ${(me.themes||[]).map(tid=>{ const t = byId(DB.themes, tid); if (!t) return '';
+        return `<div class="list-item">
+          <div class="row" style="gap:4px">${[t.accent||'#00e676', t.bg||'#070b09', t.panel||'#0f1712'].map(c=>`<span style="width:22px;height:22px;border-radius:6px;background:${esc(c)};border:1px solid var(--line2);display:inline-block"></span>`).join('')}</div>
+          <div style="flex:1"><b>${esc(t.name)}</b> ${t.exclusive?'<span class="badge b-info">⭐ exclusivo</span>':''}</div>
+          ${me.activeTheme===t.id?'<span class="badge b-gana">En uso</span>':`<button class="btn sm ghost" onclick="setActiveTheme('${t.id}')">Usar</button>`}
+        </div>`; }).join('') || '<div class="muted" style="margin-bottom:6px">Todavía no tenés temas: los hay en la Tienda y en los pases.</div>'}
+      <h3 style="margin:14px 0 8px">🖼️ Marco de tu foto</h3>
+      <div class="list-item">
+        <span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span>
+        <div style="flex:1"><b>Sin marco</b><br><span class="muted">Tu foto normal, sin borde</span></div>
+        ${(!me.activeFrame)?'<span class="badge b-gana">En uso</span>':`<button class="btn sm ghost" onclick="setActiveCosmetic('frames','')">Usar</button>`}
+      </div>
+      ${(me.frames||[]).map(fid=>{ const f = byId(DB.frames, fid); if (!f) return '';
+        return `<div class="list-item">
+          ${f.image
+            ? `<span class="avatar-framed"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span><img class="avatar-frame-img" src="${f.image}" alt=""></span>`
+            : `<span class="avatar-frame" style="--fc1:${esc(f.color1||'#ffd54f')};--fc2:${esc(f.color2||'#ff8f00')};padding:3px"><span class="avatar def" style="width:28px;height:28px;font-size:12px">·</span></span>`}
+          <div style="flex:1"><b>${esc(f.name)}</b> ${f.exclusive?'<span class="badge b-info">⭐ exclusivo</span>':''}</div>
+          ${me.activeFrame===f.id?'<span class="badge b-gana">En uso</span>':`<button class="btn sm ghost" onclick="setActiveCosmetic('frames','${f.id}')">Usar</button>`}
+        </div>`; }).join('') || '<div class="muted" style="margin-bottom:6px">Todavía no tenés marcos: los hay en la Tienda y en los pases.</div>'}
+      <h3 style="margin:14px 0 8px">🎌 Banner de tu perfil</h3>
+      <div class="list-item">
+        <div style="flex:1"><b>Sin banner</b><br><span class="muted">Tu perfil normal</span></div>
+        ${(!me.activeBanner)?'<span class="badge b-gana">En uso</span>':`<button class="btn sm ghost" onclick="setActiveCosmetic('banners','')">Usar</button>`}
+      </div>
+      ${(me.banners||[]).map(bid=>{ const b = byId(DB.banners, bid); if (!b) return '';
+        const c1 = b.c1 || b.color1 || '#00e676', c2 = b.c2 || b.color2 || '#065f46';
+        return `<div class="list-item">
+          <span style="width:56px;height:30px;border-radius:8px;display:inline-block;${b.image?`background:url('${b.image}') center/cover`:`background:linear-gradient(115deg, ${esc(c1)}, ${esc(c2)})`};border:1px solid var(--line2)"></span>
+          <div style="flex:1"><b>${esc(b.name)}</b> ${b.exclusive?'<span class="badge b-info">⭐ exclusivo</span>':''}</div>
+          ${me.activeBanner===b.id?'<span class="badge b-gana">En uso</span>':`<button class="btn sm ghost" onclick="setActiveCosmetic('banners','${b.id}')">Usar</button>`}
+        </div>`; }).join('') || '<div class="muted" style="margin-bottom:6px">Todavía no tenés banners: los hay en la Tienda y en los pases.</div>'}
     </div>
     <div class="sec-title">🏆 Tu vitrina (elegí hasta 3 medallas)</div>
     <div class="card">
@@ -3173,9 +3271,15 @@ function adminAmbience(){
     <div class="muted" style="margin-bottom:10px">Poné el <b>enlace directo</b> (URL) de un audio mp3/ogg que esté en internet (por ejemplo un enlace directo de Google Drive, un archivo en GitHub o cualquier hosting). Se reproduce en bucle para todos los jugadores hasta que la cambies. Cada jugador puede silenciarla con el botón 🔊 de la barra de arriba, pero el tema es público: lo escucha (o apaga) cada uno.</div>
     <label class="f">ENLACE DEL AUDIO (URL)</label><input id="ambMusic" value="${esc(a.musicUrl||'')}" placeholder="https://.../tema.mp3">
     <label class="f">NOMBRE (opcional, ej: "Tema de Navidad")</label><input id="ambMusicName" value="${esc(a.musicName||'')}" maxlength="40">
+    <div class="row" style="gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center">
+      <label class="muted" style="font-size:13px"><input id="ambSync" type="checkbox" ${a.musicSync?'checked':''} style="width:auto"> Sincronizar entre dispositivos (todos escuchan la misma parte de la canción)</label>
+    </div>
+    <label class="f" style="margin-top:8px">DURACIÓN DE LA CANCIÓN EN SEGUNDOS (para sincronizar; ej: 210. Si la canción dura 3:30, poné 210)</label>
+    <input id="ambDur" type="number" min="1" step="0.1" value="${a.musicDur || ''}" placeholder="Ej: 210">
+    <div class="muted" style="font-size:12px;margin-top:4px">La sincronización es aproximada (±1 o 2 segundos) porque cada celular tarda distinto en cargar el audio. La app corrige el desvío sola cada 90 segundos.</div>
     <div class="row" style="margin-top:10px;gap:8px">
-      <button class="btn" onclick="saveAmbience({musicUrl: $('ambMusic').value.trim(), musicName: $('ambMusicName').value.trim()})">Guardar música</button>
-      <button class="btn ghost" onclick="if(confirm('¿Quitar la música para todos?')) saveAmbience({musicUrl:'', musicName:''})">Quitar música</button>
+      <button class="btn" onclick="saveAmbience({musicUrl: $('ambMusic').value.trim(), musicName: $('ambMusicName').value.trim(), musicSync: $('ambSync').checked, musicDur: parseFloat($('ambDur').value)||0})">Guardar música</button>
+      <button class="btn ghost" onclick="if(confirm('¿Quitar la música para todos?')) saveAmbience({musicUrl:'', musicName:'', musicSync:false, musicDur:0})">Quitar música</button>
     </div>
   </div>
   <div class="card" style="max-width:600px;margin-top:12px">
@@ -3227,7 +3331,7 @@ function adminCosmetics(){
       <b>${esc(f.name)}</b><span class="badge b-gana">${f.price||0} 🪙</span>
       <span class="spacer"></span>
       <button class="btn sm ghost" onclick="adminEditItem('frames','${f.id}')">Editar</button>
-      <button class="btn sm danger" onclick="adminDelItem('frames','${f.id}')">Eliminar</button>
+      <button class="btn sm danger" onclick="adminDeleteItem('frames','${f.id}')">Eliminar</button>
     </div>
   </div>`).join('') || '<div class="card muted">Todavía no hay marcos.</div>'}
   <div class="card" style="max-width:640px;margin-top:16px">
@@ -3250,7 +3354,7 @@ function adminCosmetics(){
       <b>${esc(b.name)}</b><span class="badge b-gana">${b.price||0} 🪙</span>
       <span class="spacer"></span>
       <button class="btn sm ghost" onclick="adminEditItem('banners','${b.id}')">Editar</button>
-      <button class="btn sm danger" onclick="adminDelItem('banners','${b.id}')">Eliminar</button>
+      <button class="btn sm danger" onclick="adminDeleteItem('banners','${b.id}')">Eliminar</button>
     </div>
   </div>`).join('') || '<div class="card muted">Todavía no hay banners.</div>'}`;
 }
@@ -3274,16 +3378,54 @@ async function adminAddBanner(){
     toast('Banner creado');
   } catch(err){ toast('Error: ' + (err.message||err), true); }
 }
-async function adminEditItem(col, id){
+function adminEditItem(col, id){
   const item = byId(DB[col], id); if (!item) return;
-  const name = prompt('Nombre:', item.name); if (name === null) return;
-  const price = prompt('Precio en monedas:', item.price || 0); if (price === null) return;
-  await db.collection(col).doc(id).update({ name, price: Math.max(0, parseInt(price,10)||0) });
-  toast('Actualizado');
+  const lbl = { frames:'marco', banners:'banner', themes:'tema' }[col] || 'ítem';
+  const isTheme = col === 'themes';
+  const c1 = item.c1 || item.color1 || '#ffd54f', c2 = item.c2 || item.color2 || '#ff8f00';
+  openModal(`<h3>✏️ Editar ${lbl}</h3>
+    <label class="f">NOMBRE</label><input id="eiName" value="${esc(item.name)}" maxlength="30">
+    <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+      <label class="muted" style="font-size:12px">Color 1 <input id="eiC1" type="color" value="${esc(isTheme ? (item.accent||'#00e676') : c1)}" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+      ${isTheme
+        ? `<label class="muted" style="font-size:12px">Fondo <input id="eiC2" type="color" value="${esc(item.bg||'#070b09')}" style="width:44px;height:32px;padding:0;border:none;background:none"></label>
+           <label class="muted" style="font-size:12px">Paneles <input id="eiC3" type="color" value="${esc(item.panel||'#0f1712')}" style="width:44px;height:32px;padding:0;border:none;background:none"></label>`
+        : `<label class="muted" style="font-size:12px">Color 2 <input id="eiC2" type="color" value="${esc(c2)}" style="width:44px;height:32px;padding:0;border:none;background:none"></label>`}
+    </div>
+    ${!isTheme ? `
+    <label class="f" style="margin-top:10px">IMAGEN (opcional: subí una para reemplazar la actual${col==='frames' ? '; PNG cuadrado con el CENTRO transparente' : '; horizontal de 1000×300 aprox'})</label>
+    <input id="eiImg" type="file" accept="image/*">
+    ${item.image ? '<div class="muted" style="font-size:12px;margin-top:4px"><input id="eiDelImg" type="checkbox" style="width:auto"> Sacar la imagen actual (queda con los colores)</div>' : ''}` : ''}
+    <div class="actions">
+      <button class="btn danger" onclick="adminDeleteItem('${col}','${id}')">Eliminar</button>
+      <button class="btn ghost" onclick="closeModal()">Cancelar</button>
+      <button class="btn" onclick="adminSaveItem('${col}','${id}')">Guardar</button>
+    </div>`);
 }
-async function adminDelItem(col, id){
-  if (!confirm('¿Eliminar este ítem? Quienes lo compraron lo conservan.')) return;
-  await db.collection(col).doc(id).delete();
+async function adminSaveItem(col, id){
+  const item = byId(DB[col], id); if (!item) return;
+  const name = $('eiName').value.trim();
+  if (!name) return toast('Poné un nombre', true);
+  const upd = { name, updatedAt: Date.now() };
+  if (col === 'themes'){ upd.accent = $('eiC1').value; upd.bg = $('eiC2').value; upd.panel = $('eiC3').value; }
+  else if (col === 'frames'){ upd.color1 = $('eiC1').value; upd.color2 = $('eiC2').value; }
+  else { upd.c1 = $('eiC1').value; upd.c2 = $('eiC2').value; upd.color1 = $('eiC1').value; upd.color2 = $('eiC2').value; }
+  try {
+    if (col !== 'themes'){
+      if ($('eiDelImg') && $('eiDelImg').checked) upd.image = firebase.firestore.FieldValue.delete();
+      else if ($('eiImg').files[0]) upd.image = await fileToDataUrl($('eiImg').files[0], col === 'frames' ? 400 : 900, col === 'frames' ? .8 : .72, col === 'frames');
+    }
+    await db.collection(col).doc(id).update(upd);
+    toast('Ítem actualizado');
+    closeModal();
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+async function adminDeleteItem(col, id){
+  const item = byId(DB[col], id); if (!item) return;
+  const enPase = [...(SEASONS||[]), SEASON].filter(Boolean).some(s => (s.rewards||[]).some(r => r.value === id));
+  if (!confirm(`¿Eliminar "${item.name}"?${enPase ? ' OJO: es recompensa de algún nivel del pase, ese nivel va a quedar sin recompensa.' : ' Quienes lo consiguieron lo conservan.'}`)) return;
+  try { await db.collection(col).doc(id).delete(); toast('Ítem eliminado'); closeModal(); }
+  catch(err){ toast('Error: ' + (err.message||err), true); }
 }
 
 /* =====================================================================
@@ -3390,9 +3532,15 @@ function adminSeason(){
       <button class="btn" onclick="adminExclusiveItem('banner')">⭐ Nuevo banner exclusivo</button>
       <button class="btn" onclick="adminExclusiveItem('theme')">⭐ Nuevo tema exclusivo</button>
     </div>
-    <div class="muted" style="font-size:12px;margin-top:8px">Exclusivos actuales (tocá para previsualizar):<br>${(() => {
+    <div class="muted" style="font-size:12px;margin-top:8px">Exclusivos actuales (tocá la miniatura para previsualizar):<br>${(() => {
+      const colOf = { frame:'frames', banner:'banners', theme:'themes' };
       const ex = [...DB.frames.map(i=>({i,t:'frame'})), ...DB.banners.map(i=>({i,t:'banner'})), ...DB.themes.map(i=>({i,t:'theme'}))].filter(x=>x.i.exclusive);
-      return ex.length ? ex.map(x=>`<span style="display:inline-flex;align-items:center;gap:6px;margin:4px 10px 4px 0;cursor:pointer" onclick="openCosmeticPreview('${x.t}','${x.i.id}')">${cosmeticPreviewHtml(x.t, x.i.id)} <b style="color:var(--text)">${esc(x.i.name)}</b></span>`).join('') : 'ninguno todavía';
+      return ex.length ? ex.map(x=>`<span class="list-item" style="display:inline-flex;align-items:center;gap:6px;margin:4px 10px 4px 0;padding:6px 10px">
+        <span style="cursor:pointer" onclick="openCosmeticPreview('${x.t}','${x.i.id}')">${cosmeticPreviewHtml(x.t, x.i.id)}</span>
+        <b style="color:var(--text)">${esc(x.i.name)}</b>
+        <button class="btn sm ghost" onclick="adminEditItem('${colOf[x.t]}','${x.i.id}')">Editar</button>
+        <button class="btn sm danger" onclick="adminDeleteItem('${colOf[x.t]}','${x.i.id}')">Eliminar</button>
+      </span>`).join('') : 'ninguno todavía';
     })()}</div>
   </div>`;
 }
