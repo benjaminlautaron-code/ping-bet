@@ -638,7 +638,7 @@ function init(){
     if (!user){
       me = null; DB = { users:[], eras:[], comps:[], matches:[], countries:[], achievements:[],
                         predictions:[], oddsHistory:[], rewards:[], redemptions:[], notices:[], invites:[], themes:[], events:[], frames:[], banners:[], pointBets:[], players:[] };
-      SEASON = {};
+      SEASON = {}; SEASONS = [];
       $('appScreen').classList.add('hidden');
       $('splash').classList.add('hidden');
       $('authScreen').classList.remove('hidden');
@@ -692,12 +692,19 @@ function startListeners(myUid){
     applyAmbience();
     refreshSoon();
   }, e => console.warn('ambience', e.message)));
-  // pase de temporada (config del admin)
-  authUnsub.push(db.collection('config').doc('season').onSnapshot(s => {
-    SEASON = s.exists ? s.data() : {};
-    syncPass();
-    refreshSoon();
-  }, e => console.warn('season', e.message)));
+  // pases de temporada (hasta 2 activos: config/season y config/season2)
+  const watchSeason = (slot, docId) => {
+    authUnsub.push(db.collection('config').doc(docId).onSnapshot(snap => {
+      SEASONS = SEASONS.filter(x => x.slot !== slot);
+      if (snap.exists) SEASONS.push({ slot, id: docId, claimKey: slot === 1 ? 'passLevel' : 'passLevel2', ...snap.data() });
+      SEASONS.sort((a,b) => a.slot - b.slot);
+      SEASON = SEASONS.find(x => x.slot === 1) || {};
+      syncPass();
+      refreshSoon();
+    }, e => console.warn(docId, e.message)));
+  };
+  watchSeason(1, 'season');
+  watchSeason(2, 'season2');
   authUnsub.push(db.collection('users').doc(myUid).onSnapshot(s => {
     me = s.exists ? { id: s.id, ...s.data() } : null;
     if (me){ applyTheme(); claimLoginBonus(); syncPass(); }
@@ -770,52 +777,66 @@ function showDailyReward(streak, gain, weekly){
 /* =====================================================================
    XP, NIVEL DE CUENTA Y PASE DE TEMPORADA
 ===================================================================== */
-const XP_PER_LEVEL = 500;                 // XP por nivel POR DEFECTO (se configura en el Pase)
+const XP_PER_LEVEL = 500;                 // XP por nivel POR DEFECTO (se configura en cada Pase)
 const XP_WIN = 50, XP_NEAR = 20;          // XP por acertar / quedar cerca POR DEFECTO (configurable)
-let SEASON = {};
-/* XP configurada en config/season, con valores por defecto si no hay nada */
-const xpPerLevel = l => Math.max(1, (SEASON && SEASON.levelXp && SEASON.levelXp[l-1]) || (SEASON && SEASON.xpPerLevel) || XP_PER_LEVEL);
-const xpWin = () => Math.max(0, (SEASON && SEASON.xpWin) != null ? SEASON.xpWin : XP_WIN);
-const xpNear = () => Math.max(0, (SEASON && SEASON.xpNear) != null ? SEASON.xpNear : XP_NEAR);
-/* Nivel y XP dentro del nivel, respetando la XP configurable de cada nivel */
-function levelOf(xp){
+/* Pases activos: hasta 2 (docs config/season y config/season2) */
+let SEASON = {};          // compat: pase 1
+let SEASONS = [];         // [{slot:1|2, id:'season'|'season2', claimKey:'passLevel'|'passLevel2', ...config}]
+const activeSeasons = () => SEASONS.filter(s => s.active);
+const primarySeason = () => activeSeasons()[0] || null;
+const seasonById = id => SEASONS.find(s => s.id === id) || null;
+/* XP general (por acertar / quedar cerca): se guarda en config/login y sirve para todos los pases */
+const xpWin = () => Math.max(0, (LOGIN_CFG && LOGIN_CFG.xpWin != null) ? LOGIN_CFG.xpWin : XP_WIN);
+const xpNear = () => Math.max(0, (LOGIN_CFG && LOGIN_CFG.xpNear != null) ? LOGIN_CFG.xpNear : XP_NEAR);
+/* XP por nivel de un pase: levelXp[l-1] = XP para pasar del nivel l al l+1 (lo que falte usa xpPerLevel del pase) */
+const xpPerLevelS = (s, l) => Math.max(1, (s && s.levelXp && s.levelXp[l-1]) || (s && s.xpPerLevel) || XP_PER_LEVEL);
+const xpPerLevel = l => xpPerLevelS(primarySeason(), l);
+/* Nivel y XP dentro del nivel de un pase, respetando su XP configurable por nivel */
+function levelOfS(s, xp){
   xp = xp || 0; let l = 1;
-  while (l < 100 && xp >= xpPerLevel(l)){ xp -= xpPerLevel(l); l++; }
+  while (l < 100 && xp >= xpPerLevelS(s, l)){ xp -= xpPerLevelS(s, l); l++; }
   return l;
 }
-function xpInLevel(xp){
+const levelOf = xp => levelOfS(primarySeason(), xp);
+function xpInLevelS(s, xp){
   xp = xp || 0; let l = 1;
-  while (l < 100 && xp >= xpPerLevel(l)){ xp -= xpPerLevel(l); l++; }
+  while (l < 100 && xp >= xpPerLevelS(s, l)){ xp -= xpPerLevelS(s, l); l++; }
   return xp;
 }
-/* Otorga las recompensas del pase cuando subís de nivel (corre solo, sin botones) */
+const xpInLevel = xp => xpInLevelS(primarySeason(), xp);
+/* Otorga las recompensas de TODOS los pases activos cuando subís de nivel (corre solo, sin botones) */
 async function syncPass(){
-  if (!SEASON || !SEASON.active || !me || !uid()) return;
-  const target = Math.min(levelOf(me.xp), SEASON.levels || 0);
-  const cur = me.passLevel || 0;
-  if (target <= cur) return;
-  const rewards = SEASON.rewards || [];
-  const upd = { passLevel: target };
-  let coinGain = 0;
-  const unions = {}, notices = [];
-  for (let l = cur + 1; l <= target; l++){
-    const r = rewards[l-1];
-    if (!r || !r.type || r.type === 'none') continue;
-    if (r.type === 'coins'){ coinGain += (+r.value || 0); notices.push(`🎫 Pase de temporada: nivel ${l} alcanzado, +${r.value} monedas`); }
-    else if (['frame','banner','theme'].includes(r.type) && r.value){
-      const col = r.type === 'frame' ? 'frames' : r.type === 'banner' ? 'banners' : 'themes';
-      (unions[col] = unions[col] || []).push(r.value);
-      const it = byId(DB[col], r.value);
-      notices.push(`🎫 Pase de temporada: nivel ${l} alcanzado, desbloqueaste ${it ? it.name : 'un ítem exclusivo'}`);
+  if (!me || !uid()) return;
+  for (const s of activeSeasons()){
+    const target = Math.min(levelOfS(s, me.xp), s.levels || 0);
+    const cur = me[s.claimKey] || 0;
+    if (target <= cur) continue;
+    const rewards = s.rewards || [];
+    const upd = { [s.claimKey]: target };
+    let coinGain = 0;
+    const unions = {}, notices = [];
+    for (let l = cur + 1; l <= target; l++){
+      const r = rewards[l-1];
+      if (!r || !r.type || r.type === 'none') continue;
+      if (r.type === 'coins'){ coinGain += (+r.value || 0); notices.push(`🎫 ${s.name || 'Pase de temporada'}: nivel ${l} alcanzado, +${r.value} monedas`); }
+      else if (['frame','banner','theme'].includes(r.type) && r.value){
+        const col = r.type === 'frame' ? 'frames' : r.type === 'banner' ? 'banners' : 'themes';
+        (unions[col] = unions[col] || []).push(r.value);
+        const it = byId(DB[col], r.value);
+        notices.push(`🎫 ${s.name || 'Pase de temporada'}: nivel ${l} alcanzado, desbloqueaste ${it ? it.name : 'un ítem exclusivo'}`);
+      }
     }
+    if (coinGain > 0) upd.coins = firebase.firestore.FieldValue.increment(coinGain);
+    Object.entries(unions).forEach(([col, ids]) => { upd[col] = firebase.firestore.FieldValue.arrayUnion(...ids); });
+    const batch = db.batch();
+    batch.update(db.collection('users').doc(uid()), upd);
+    notices.forEach(t => batch.set(db.collection('notices').doc(),
+      { kind:'pase', text: t, author:'PING BET', createdAt: Date.now() }));
+    try {
+      await batch.commit();
+      me[s.claimKey] = target;   // evita otorgar dos veces si llega otro snapshot antes de que me se actualice
+    } catch(e){ console.warn('pase', e.message); }
   }
-  if (coinGain > 0) upd.coins = firebase.firestore.FieldValue.increment(coinGain);
-  Object.entries(unions).forEach(([col, ids]) => { upd[col] = firebase.firestore.FieldValue.arrayUnion(...ids); });
-  const batch = db.batch();
-  batch.update(db.collection('users').doc(uid()), upd);
-  notices.forEach(t => batch.set(db.collection('notices').doc(),
-    { kind:'pase', text: t, author:'PING BET', createdAt: Date.now() }));
-  try { await batch.commit(); } catch(e){ console.warn('pase', e.message); }
 }
 const seasonRewardLabel = r => {
   if (!r || !r.type || r.type === 'none') return { ic:'—', lb:'Nada' };
@@ -835,16 +856,21 @@ function passRewardVisual(r){
   return { visual: cosmeticPreviewHtml(type, r.value) || `<span style="font-size:22px">${type==='frame'?'🖼️':type==='banner'?'🎌':'🎨'}</span>`,
            lb: it ? it.name + (it.exclusive ? ' ⭐' : '') : 'exclusivo' };
 }
-/* Mini-card del pase que vive en Pronósticos, con botón al apartado completo */
+/* Mini-card de cada pase activo, vive en Pronósticos, con botón al apartado completo */
 function seasonSection(){
-  if (!SEASON || !SEASON.active) return '';
-  const lvl = levelOf(me.xp);
-  const shown = Math.min(lvl, SEASON.levels || 0);
-  const claimed = me.passLevel || 0;
-  const pct = Math.min(100, Math.round(100 * xpInLevel(me.xp) / xpPerLevel(lvl)));
-  const rewards = SEASON.rewards || [];
+  if (!me) return '';
+  const list = activeSeasons();
+  if (!list.length) return '';
+  return list.map(s => passMiniCard(s)).join('');
+}
+function passMiniCard(s){
+  const lvl = levelOfS(s, me.xp);
+  const shown = Math.min(lvl, s.levels || 0);
+  const claimed = me[s.claimKey] || 0;
+  const pct = Math.min(100, Math.round(100 * xpInLevelS(s, me.xp) / xpPerLevelS(s, lvl)));
+  const rewards = s.rewards || [];
   let nxt = null;
-  for (let l = claimed + 1; l <= (SEASON.levels||0); l++){
+  for (let l = claimed + 1; l <= (s.levels||0); l++){
     const r = rewards[l-1];
     if (r && r.type && r.type !== 'none'){ nxt = { l, r }; break; }
   }
@@ -857,23 +883,60 @@ function seasonSection(){
     <div class="row" style="flex-wrap:wrap;gap:10px;align-items:center">
       <div style="font-size:34px;line-height:1">🎫</div>
       <div style="flex:1;min-width:180px">
-        <div><b>${esc(SEASON.name || 'Pase de temporada')}</b>
-          <span class="badge" style="background:linear-gradient(115deg,#7c4dff,#448aff);color:#fff;border:none">Nivel ${shown} / ${SEASON.levels || 0}</span></div>
+        <div><b>${esc(s.name || 'Pase de temporada')}</b>
+          <span class="badge" style="background:linear-gradient(115deg,#7c4dff,#448aff);color:#fff;border:none">Nivel ${shown} / ${s.levels || 0}</span></div>
         <div style="height:9px;border-radius:6px;background:var(--panel2);overflow:hidden;margin:7px 0 3px"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#7c4dff,#448aff)"></div></div>
-        <div class="muted" style="font-size:11px">${(me.xp||0).toLocaleString('es-AR')} XP · te faltan ${xpPerLevel(lvl) - xpInLevel(me.xp)} para el nivel ${lvl+1}</div>
+        <div class="muted" style="font-size:11px">${(me.xp||0).toLocaleString('es-AR')} XP · te faltan ${xpPerLevelS(s, lvl) - xpInLevelS(s, me.xp)} para el nivel ${lvl+1}</div>
         <div class="muted" style="font-size:12px;margin-top:5px">${nxtHtml}</div>
       </div>
-      <button class="btn" style="flex:none" onclick="openPass()">Ver pase 🎫</button>
+      <button class="btn" style="flex:none" onclick="openPass('${s.id}')">Ver pase 🎫</button>
     </div>
   </div>`;
 }
-/* Apartado especial del pase (estilo pase de juego real) */
-function openPass(){
-  const lvl = levelOf(me.xp);
-  const shown = Math.min(lvl, SEASON.levels || 0);
-  const claimed = me.passLevel || 0;
-  const pct = Math.min(100, Math.round(100 * xpInLevel(me.xp) / xpPerLevel(lvl)));
-  const rewards = SEASON.rewards || [];
+/* Vista previa grande de un ítem del pase (marco, banner o tema) */
+function openCosmeticPreview(type, id){
+  const col = type === 'frame' ? 'frames' : type === 'banner' ? 'banners' : 'themes';
+  const it = byId(DB[col], id);
+  if (!it) return;
+  let visual = '';
+  if (type === 'frame'){
+    visual = it.image
+      ? `<span class="avatar-framed"><span class="avatar def" style="width:84px;height:84px;font-size:34px">🙂</span><img class="avatar-frame-img" src="${it.image}" alt=""></span>`
+      : `<span class="avatar-frame" style="--fc1:${esc(it.color1||'#ffd54f')};--fc2:${esc(it.color2||'#ff8f00')};padding:5px"><span class="avatar def" style="width:84px;height:84px;font-size:34px">🙂</span></span>`;
+    visual = `<div style="display:flex;justify-content:center;padding:14px 0">${visual}</div>
+      <div class="muted" style="text-align:center;font-size:12px;margin-bottom:8px">Así se ve rodeando tu foto de perfil</div>`;
+  } else if (type === 'banner'){
+    const c1 = it.c1 || it.color1 || '#00e676', c2 = it.c2 || it.color2 || '#065f46';
+    visual = `<div style="height:110px;border-radius:12px;${it.image?`background:url('${it.image}') center/cover`:`background:linear-gradient(115deg, ${esc(c1)}, ${esc(c2)})`};border:1px solid var(--line2)"></div>
+      <div class="muted" style="text-align:center;font-size:12px;margin:8px 0">Así se ve el cartel arriba de tu perfil</div>`;
+  } else {
+    const a = it.accent||'#00e676', bg = it.bg||'#070b09', p = it.panel||'#0f1712';
+    visual = `<div style="background:${esc(bg)};border:1px solid var(--line2);border-radius:12px;padding:14px">
+        <div class="row" style="gap:8px;margin-bottom:10px">
+          <span style="width:34px;height:34px;border-radius:10px;background:${esc(p)};border:1px solid var(--line2);display:inline-block"></span>
+          <div style="flex:1"><div style="height:9px;width:70%;border-radius:5px;background:${esc(a)};margin-bottom:5px"></div>
+          <div style="height:7px;width:45%;border-radius:5px;background:${esc(p)}"></div></div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <span style="flex:1;height:30px;border-radius:8px;background:${esc(a)};display:inline-block"></span>
+          <span style="flex:1;height:30px;border-radius:8px;background:${esc(p)};border:1px solid var(--line2);display:inline-block"></span>
+        </div>
+      </div>
+      <div class="muted" style="text-align:center;font-size:12px;margin:8px 0">Simulación de cómo se pintaría la app</div>`;
+  }
+  openModal(`<h3>${esc(it.name)} ${it.exclusive?'<span class="badge b-info">⭐ exclusivo del pase</span>':''}</h3>
+    ${visual}
+    <div class="actions"><button class="btn" onclick="closeModal()">Cerrar</button></div>`);
+}
+/* Apartado especial del pase (estilo pase de juego real); tocás un ítem y ves cómo se ve */
+function openPass(id){
+  const s = seasonById(id) || primarySeason();
+  if (!s || !s.active) return;
+  const lvl = levelOfS(s, me.xp);
+  const shown = Math.min(lvl, s.levels || 0);
+  const claimed = me[s.claimKey] || 0;
+  const pct = Math.min(100, Math.round(100 * xpInLevelS(s, me.xp) / xpPerLevelS(s, lvl)));
+  const rewards = s.rewards || [];
   const cell = l => {
     const r = rewards[l-1];
     const v = passRewardVisual(r);
@@ -882,7 +945,10 @@ function openPass(){
     const border = done ? 'var(--green)' : (l === shown && !done) ? '#ffc107' : 'var(--line2)';
     const bg = done ? 'var(--green-soft)' : 'var(--panel)';
     const op = unlocked ? 1 : .55;
-    return `<div style="flex:none;width:92px;text-align:center;position:relative;opacity:${op}">
+    const item = (!done && r && ['frame','banner','theme'].includes(r.type) && r.value) ? r : null;
+    const tap = item ? `cursor:pointer` : '';
+    return `<div style="flex:none;width:92px;text-align:center;position:relative;opacity:${op};${tap}"
+      ${item?`onclick="openCosmeticPreview('${item.type}','${item.value}')"`:''}>
       <div style="border-radius:12px;border:2px solid ${border};background:${bg};padding:8px 5px;height:104px;display:flex;flex-direction:column;justify-content:center;gap:3px">
         <div style="font-weight:800;font-size:10px;letter-spacing:.5px;color:${l===shown&&!done?'#ffc107':'var(--muted)'}">NIVEL ${l}</div>
         <div style="height:30px;display:flex;align-items:center;justify-content:center">${done?'<span style="font-size:24px">✅</span>':v.visual}</div>
@@ -896,18 +962,18 @@ function openPass(){
       <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
         <span style="font-size:34px;line-height:1">🎫</span>
         <div style="flex:1;min-width:170px">
-          <b style="font-size:17px">${esc(SEASON.name || 'Pase de temporada')}</b>
-          <div class="muted" style="font-size:12px">Nivel ${shown} de ${SEASON.levels || 0} · ${(me.xp||0).toLocaleString('es-AR')} XP en total</div>
+          <b style="font-size:17px">${esc(s.name || 'Pase de temporada')}</b>
+          <div class="muted" style="font-size:12px">Nivel ${shown} de ${s.levels || 0} · ${(me.xp||0).toLocaleString('es-AR')} XP en total</div>
         </div>
         <span class="badge" style="background:linear-gradient(115deg,#7c4dff,#448aff);color:#fff;border:none">Nivel ${shown}</span>
       </div>
       <div style="height:10px;border-radius:6px;background:var(--panel2);overflow:hidden;margin-top:10px"><div style="height:100%;width:${pct}%;background:linear-gradient(90deg,#7c4dff,#448aff)"></div></div>
-      <div class="muted" style="font-size:11px;margin-top:4px">Te faltan ${xpPerLevel(lvl) - xpInLevel(me.xp)} XP para el nivel ${lvl+1} · ganás +${xpWin()} XP por acertar y +${xpNear()} por quedar cerca</div>
+      <div class="muted" style="font-size:11px;margin-top:4px">Te faltan ${xpPerLevelS(s, lvl) - xpInLevelS(s, me.xp)} XP para el nivel ${lvl+1} · ganás +${xpWin()} XP por acertar y +${xpNear()} por quedar cerca</div>
     </div>
     <div class="row" style="gap:8px;overflow-x:auto;padding:10px 2px 14px">
-      ${Array.from({length: SEASON.levels || 0}, (_,i) => i+1).map(cell).join('')}
+      ${Array.from({length: s.levels || 0}, (_,i) => i+1).map(cell).join('')}
     </div>
-    <div class="muted" style="font-size:11.5px">Las recompensas se acreditan solas cuando subís de nivel. Los ítems ⭐ son exclusivos: no se compran en la Tienda.</div>
+    <div class="muted" style="font-size:11.5px">Las recompensas se acreditan solas cuando subís de nivel. Tocá un marco, banner o tema para ver cómo se ve. Los ítems ⭐ son exclusivos: no se compran en la Tienda.</div>
     <div class="actions"><button class="btn" onclick="closeModal()">Listo</button></div>`);
   $('modalBox').style.maxWidth = '700px';
 }
@@ -3297,111 +3363,141 @@ function spValOptions(type, value){
   return items.map(i=>`<option value="${i.id}" ${value===i.id?'selected':''}>${i.exclusive?'⭐ ':''}${esc(i.name)}</option>`).join('');
 }
 function adminSeason(){
-  const s = SEASON || {};
-  const levels = Math.max(1, Math.min(100, s.levels || 10));
-  const rewards = s.rewards || [];
+  const s1 = SEASONS.find(x=>x.slot===1) || {};
+  const s2 = SEASONS.find(x=>x.slot===2) || {};
   const myLvl = levelOf(me.xp||0);
   const xpToNext = xpPerLevel(myLvl) - xpInLevel(me.xp||0);
   return `
-  <div class="card" style="max-width:600px">
-    <h3>🎫 Pase de temporada</h3>
-    <div class="muted" style="margin-bottom:10px">
-      El pase se avanza con XP: ganar una apuesta da ${xpWin()} XP y quedar cerca da ${xpNear()} XP (configurable acá abajo).
-      La XP también marca el nivel de la cuenta (se ve en el perfil). Las recompensas se otorgan solas cuando el jugador sube de nivel.
+  <div class="card" style="max-width:640px">
+    <h3>⚡ XP general</h3>
+    <div class="muted" style="margin-bottom:10px">Cuánta XP gana un jugador al acertar apuestas. Sirve para TODOS los pases y para el nivel de la cuenta (se ve en el perfil). Tu cuenta: nivel ${myLvl} · te faltan ${xpToNext} XP para el próximo.</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <div style="flex:1;min-width:140px"><label class="f">XP POR ACERTAR</label><input id="xgWin" type="number" min="0" value="${(LOGIN_CFG && LOGIN_CFG.xpWin != null) ? LOGIN_CFG.xpWin : XP_WIN}"></div>
+      <div style="flex:1;min-width:140px"><label class="f">XP POR QUEDAR CERCA</label><input id="xgNear" type="number" min="0" value="${(LOGIN_CFG && LOGIN_CFG.xpNear != null) ? LOGIN_CFG.xpNear : XP_NEAR}"></div>
     </div>
-    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
-      <label class="muted" style="font-size:13px"><input id="spActive" type="checkbox" ${s.active?'checked':''} style="width:auto"> Pase activo (se ve en Pronósticos)</label>
-    </div>
-    <label class="f">NOMBRE (opcional)</label><input id="spName" value="${esc(s.name||'')}" maxlength="40" placeholder="Ej: Pase de Verano">
-    <label class="f">CANTIDAD DE NIVELES (1 a 100)</label><input id="spLevels" type="number" min="1" max="100" value="${levels}">
-    <h3 style="margin-top:14px">⚡ Configuración de XP</h3>
-    <label class="f">XP QUE PIDE CADA NIVEL (por defecto)</label><input id="spXpAll" type="number" min="1" value="${s.xpPerLevel || XP_PER_LEVEL}">
-    <label class="f">XP POR NIVEL PERSONALIZADA (opcional: montos separados por comas, uno por nivel. Ej: 300,400,500,750. Lo que falte usa el valor de arriba)</label>
-    <input id="spXpList" value="${esc((s.levelXp||[]).join(','))}" placeholder="300,400,500,750...">
-    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
-      <div style="flex:1;min-width:140px"><label class="f">XP POR ACERTAR</label><input id="spXpWin" type="number" min="0" value="${s.xpWin != null ? s.xpWin : XP_WIN}"></div>
-      <div style="flex:1;min-width:140px"><label class="f">XP POR QUEDAR CERCA</label><input id="spXpNear" type="number" min="0" value="${s.xpNear != null ? s.xpNear : XP_NEAR}"></div>
-    </div>
-    <br><button class="btn" style="margin-top:10px" onclick="saveSeasonBase()">Guardar pase y XP</button>
-    <span class="muted" style="font-size:12px;margin-left:8px">Tu cuenta: nivel ${myLvl} · te faltan ${xpToNext} XP para el próximo</span>
+    <br><button class="btn" style="margin-top:8px" onclick="saveXpGeneral()">Guardar XP general</button>
   </div>
-  <div class="card" style="max-width:600px;margin-top:12px">
-    <h3>🎁 Recompensas por nivel</h3>
-    <div class="muted" style="margin-bottom:10px">Elegí qué recibe cada jugador al alcanzar cada nivel. Podés dejar niveles vacíos (sin recompensa).</div>
-    ${Array.from({length:levels},(_,i)=>i+1).map(l=>{
-      const r = rewards[l-1] || { type:'none', value:'' };
-      return `<div class="row" style="gap:8px;margin-bottom:6px;flex-wrap:wrap;align-items:center">
-        <span class="badge" style="min-width:64px;text-align:center">Nivel ${l}</span>
-        <select id="spType_${l}" onchange="spFill(${l})" style="flex:1;min-width:130px">
-          ${[['none','— Nada —'],['coins','🪙 Monedas'],['frame','🖼️ Marco'],['banner','🎌 Banner'],['theme','🎨 Tema']]
-            .map(t=>`<option value="${t[0]}" ${r.type===t[0]?'selected':''}>${t[1]}</option>`).join('')}
-        </select>
-        <select id="spVal_${l}" style="flex:1;min-width:150px" ${(r.type||'none')==='none'?'disabled':''}>${spValOptions(r.type||'none', r.value)}</select>
-        <span id="spPrev_${l}">${(r.type&&r.type!=='none'&&r.type!=='coins') ? cosmeticPreviewHtml(r.type, r.value) : ''}</span>
-      </div>`;
-    }).join('')}
-    <br><button class="btn" onclick="saveSeasonRewards()">Guardar recompensas</button>
-  </div>
-  <div class="card" style="max-width:600px;margin-top:12px">
+  ${passAdminCard(1, s1)}
+  ${passAdminCard(2, s2)}
+  <div class="card" style="max-width:640px;margin-top:12px">
     <h3>⭐ Ítems exclusivos del pase</h3>
     <div class="muted" style="margin-bottom:10px">
-      Creá marcos, banners o temas SOLO para el pase: no aparecen en la Tienda y no se pueden comprar.
-      Solo se consiguen subiendo de nivel en el pase (o si los regalás desde la pestaña 🎁 Regalos).
+      Creá marcos, banners o temas SOLO para los pases: no aparecen en la Tienda y no se pueden comprar.
+      Solo se consiguen subiendo de nivel en un pase (o si los regalás desde la pestaña 🎁 Regalos).
     </div>
     <div class="row" style="gap:8px;flex-wrap:wrap">
       <button class="btn" onclick="adminExclusiveItem('frame')">⭐ Nuevo marco exclusivo</button>
       <button class="btn" onclick="adminExclusiveItem('banner')">⭐ Nuevo banner exclusivo</button>
       <button class="btn" onclick="adminExclusiveItem('theme')">⭐ Nuevo tema exclusivo</button>
     </div>
-    <div class="muted" style="font-size:12px;margin-top:8px">Exclusivos actuales:<br>${(() => {
+    <div class="muted" style="font-size:12px;margin-top:8px">Exclusivos actuales (tocá para previsualizar):<br>${(() => {
       const ex = [...DB.frames.map(i=>({i,t:'frame'})), ...DB.banners.map(i=>({i,t:'banner'})), ...DB.themes.map(i=>({i,t:'theme'}))].filter(x=>x.i.exclusive);
-      return ex.length ? ex.map(x=>`<span style="display:inline-flex;align-items:center;gap:6px;margin:4px 10px 4px 0">${cosmeticPreviewHtml(x.t, x.i.id)} <b style="color:var(--text)">${esc(x.i.name)}</b></span>`).join('') : 'ninguno todavía';
+      return ex.length ? ex.map(x=>`<span style="display:inline-flex;align-items:center;gap:6px;margin:4px 10px 4px 0;cursor:pointer" onclick="openCosmeticPreview('${x.t}','${x.i.id}')">${cosmeticPreviewHtml(x.t, x.i.id)} <b style="color:var(--text)">${esc(x.i.name)}</b></span>`).join('') : 'ninguno todavía';
     })()}</div>
   </div>`;
 }
-function spFill(l){
-  const t = $('spType_'+l), v = $('spVal_'+l);
+function passAdminCard(slot, s){
+  const levels = Math.max(1, Math.min(100, s.levels || 10));
+  const rewards = s.rewards || [];
+  const levelXp = s.levelXp || [];
+  return `
+  <div class="card" style="max-width:640px;margin-top:12px">
+    <h3>🎫 Pase ${slot}</h3>
+    <div class="muted" style="margin-bottom:10px">Podés tener hasta 2 pases activos a la vez. Cada uno tiene su nombre, sus niveles, su XP por nivel y sus recompensas. El progreso de cada pase es independiente.</div>
+    <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+      <label class="muted" style="font-size:13px"><input id="spActive_${slot}" type="checkbox" ${s.active?'checked':''} style="width:auto"> Pase ${slot} activo (se ve en Pronósticos)</label>
+    </div>
+    <label class="f">NOMBRE (opcional)</label><input id="spName_${slot}" value="${esc(s.name||'')}" maxlength="40" placeholder="Ej: Pase de Verano">
+    <label class="f">CANTIDAD DE NIVELES (1 a 100)</label><input id="spLevels_${slot}" type="number" min="1" max="100" value="${levels}">
+    <label class="f">XP QUE PIDE CADA NIVEL (por defecto; abajo la podés ajustar nivel por nivel)</label><input id="spXpAll_${slot}" type="number" min="1" value="${s.xpPerLevel || XP_PER_LEVEL}">
+    <div class="muted" style="margin:10px 0 4px"><b>Recompensas y XP nivel por nivel:</b> en cada fila poné cuánta XP hace falta para LLEGAR a ese nivel (lo que dejes vacío usa el valor de arriba) y qué recibe el jugador. Tocá la miniatura para previsualizar el ítem.</div>
+    ${Array.from({length:levels},(_,i)=>i+1).map(l=>{
+      const r = rewards[l-1] || { type:'none', value:'' };
+      const xpVal = l > 1 ? (levelXp[l-2] || '') : '';
+      return `<div class="row" style="gap:6px;margin-bottom:6px;flex-wrap:wrap;align-items:center">
+        <span class="badge" style="min-width:60px;text-align:center">Nivel ${l}</span>
+        ${l > 1
+          ? `<input id="spXp_${slot}_${l}" type="number" min="1" placeholder="XP" value="${xpVal}" style="width:86px" title="XP para llegar a este nivel">`
+          : `<span class="muted" style="width:86px;font-size:11px">nivel inicial</span>`}
+        <select id="spType_${slot}_${l}" onchange="spFill(${slot},${l})" style="flex:1;min-width:120px">
+          ${[['none','— Nada —'],['coins','🪙 Monedas'],['frame','🖼️ Marco'],['banner','🎌 Banner'],['theme','🎨 Tema']]
+            .map(t=>`<option value="${t[0]}" ${r.type===t[0]?'selected':''}>${t[1]}</option>`).join('')}
+        </select>
+        <select id="spVal_${slot}_${l}" style="flex:1;min-width:140px" ${(r.type||'none')==='none'?'disabled':''}>${spValOptions(r.type||'none', r.value)}</select>
+        <span id="spPrev_${slot}_${l}" ${(r.type&&r.type!=='none'&&r.type!=='coins'&&r.value)?`style="cursor:pointer" onclick="openCosmeticPreview('${r.type}','${r.value}')"`:''}>${(r.type&&r.type!=='none'&&r.type!=='coins'&&r.value) ? cosmeticPreviewHtml(r.type, r.value) : ''}</span>
+      </div>`;
+    }).join('')}
+    <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+      <button class="btn" onclick="saveSeasonBase(${slot})">Guardar pase ${slot}</button>
+      <button class="btn ghost" onclick="saveSeasonRewards(${slot})">Guardar recompensas y XP por nivel</button>
+    </div>
+  </div>`;
+}
+function spFill(slot, l){
+  const t = $('spType_'+slot+'_'+l), v = $('spVal_'+slot+'_'+l);
   if (!t || !v) return;
   const type = t.value;
   if (type === 'none'){ v.innerHTML = '<option value="">—</option>'; v.disabled = true; }
   else { v.disabled = false; v.innerHTML = spValOptions(type, ''); }
-  const pv = $('spPrev_'+l);
-  if (pv) pv.innerHTML = (type !== 'none' && type !== 'coins' && v.value) ? cosmeticPreviewHtml(type, v.value) : '';
-  v.onchange = () => { if (pv) pv.innerHTML = (type !== 'none' && type !== 'coins' && v.value) ? cosmeticPreviewHtml(type, v.value) : ''; };
+  spPrevUpdate(slot, l, type, v.value);
+  v.onchange = () => spPrevUpdate(slot, l, type, v.value);
 }
-async function saveSeasonBase(){
-  const levels = Math.max(1, Math.min(100, parseInt($('spLevels').value||'10',10)||10));
-  const levelXp = ($('spXpList').value||'').split(',').map(x=>Math.max(1, parseInt(x.trim(),10)||0)).filter(x=>x>0).slice(0,100);
+function spPrevUpdate(slot, l, type, val){
+  const pv = $('spPrev_'+slot+'_'+l);
+  if (!pv) return;
+  if (type !== 'none' && type !== 'coins' && val){
+    pv.innerHTML = cosmeticPreviewHtml(type, val);
+    pv.style.cursor = 'pointer';
+    pv.onclick = () => openCosmeticPreview(type, val);
+  } else {
+    pv.innerHTML = ''; pv.style.cursor = ''; pv.onclick = null;
+  }
+}
+async function saveXpGeneral(){
   const patch = {
-    active: !!$('spActive').checked,
-    name: $('spName').value.trim(),
-    levels,
-    xpPerLevel: Math.max(1, parseInt($('spXpAll').value||'500',10)||500),
-    xpWin: Math.max(0, parseInt($('spXpWin').value||'50',10)||0),
-    xpNear: Math.max(0, parseInt($('spXpNear').value||'20',10)||0),
+    xpWin: Math.max(0, parseInt($('xgWin').value||'50',10)||0),
+    xpNear: Math.max(0, parseInt($('xgNear').value||'20',10)||0),
     updatedAt: Date.now()
   };
-  if (levelXp.length) patch.levelXp = levelXp;
   try {
-    await db.collection('config').doc('season').set(patch, { merge: true });
-    toast('Pase y XP guardados');
+    await db.collection('config').doc('login').set(patch, { merge: true });
+    toast('XP general guardada');
   } catch(err){ toast('Error: ' + (err.message||err), true); }
 }
-async function saveSeasonRewards(){
-  const levels = Math.max(1, Math.min(100, (SEASON||{}).levels || 10));
-  const rewards = [];
+async function saveSeasonBase(slot){
+  const levels = Math.max(1, Math.min(100, parseInt($('spLevels_'+slot).value||'10',10)||10));
+  const patch = {
+    active: !!$('spActive_'+slot).checked,
+    name: $('spName_'+slot).value.trim(),
+    levels,
+    xpPerLevel: Math.max(1, parseInt($('spXpAll_'+slot).value||'500',10)||500),
+    updatedAt: Date.now()
+  };
+  try {
+    await db.collection('config').doc(slot === 1 ? 'season' : 'season2').set(patch, { merge: true });
+    toast(`Pase ${slot} guardado`);
+  } catch(err){ toast('Error: ' + (err.message||err), true); }
+}
+async function saveSeasonRewards(slot){
+  const levels = Math.max(1, Math.min(100, parseInt($('spLevels_'+slot).value||'10',10)||10));
+  const rewards = [], levelXp = [];
   for (let l=1; l<=levels; l++){
-    const t = $('spType_'+l); if (!t) break;
+    if (l > 1){
+      const raw = $('spXp_'+slot+'_'+l);
+      levelXp.push(raw && raw.value ? Math.max(1, parseInt(raw.value,10)||0) : 0);
+    }
+    const t = $('spType_'+slot+'_'+l); if (!t) break;
     const type = t.value;
     if (type === 'none'){ rewards.push({ type:'none', value:'' }); continue; }
-    const val = $('spVal_'+l).value;
+    const val = $('spVal_'+slot+'_'+l).value;
     if (!val){ rewards.push({ type:'none', value:'' }); continue; }
     rewards.push({ type, value: type === 'coins' ? parseInt(val,10)||0 : val });
   }
-  if (!confirm(`¿Guardar las recompensas de los ${levels} niveles del pase?`)) return;
+  if (!confirm(`¿Guardar las recompensas y la XP por nivel del Pase ${slot} (${levels} niveles)?`)) return;
+  const patch = { rewards, levelXp, updatedAt: Date.now() };
   try {
-    await db.collection('config').doc('season').set({ rewards, updatedAt: Date.now() }, { merge: true });
-    toast('Recompensas del pase guardadas');
+    await db.collection('config').doc(slot === 1 ? 'season' : 'season2').set(patch, { merge: true });
+    toast(`Recompensas del Pase ${slot} guardadas`);
   } catch(err){ toast('Error: ' + (err.message||err), true); }
 }
 function adminExclusiveItem(type){
