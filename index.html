@@ -746,7 +746,7 @@ async function claimLoginBonus(){
     return;
   }
   try {
-    await db.collection('users').doc(uid()).update({ coins: (me.coins||0)+gain,
+    await db.collection('users').doc(uid()).update({ coins: firebase.firestore.FieldValue.increment(gain),
       loginStreak: streak, lastLoginDay: today, lastLoginAt: Date.now() });
     showDailyReward(streak, gain, weekly);
   } catch(e){}
@@ -796,12 +796,12 @@ async function syncPass(){
   if (target <= cur) return;
   const rewards = SEASON.rewards || [];
   const upd = { passLevel: target };
-  let coins = me.coins || 0;
+  let coinGain = 0;
   const unions = {}, notices = [];
   for (let l = cur + 1; l <= target; l++){
     const r = rewards[l-1];
     if (!r || !r.type || r.type === 'none') continue;
-    if (r.type === 'coins'){ coins += (+r.value || 0); notices.push(`🎫 Pase de temporada: nivel ${l} alcanzado, +${r.value} monedas`); }
+    if (r.type === 'coins'){ coinGain += (+r.value || 0); notices.push(`🎫 Pase de temporada: nivel ${l} alcanzado, +${r.value} monedas`); }
     else if (['frame','banner','theme'].includes(r.type) && r.value){
       const col = r.type === 'frame' ? 'frames' : r.type === 'banner' ? 'banners' : 'themes';
       (unions[col] = unions[col] || []).push(r.value);
@@ -809,7 +809,7 @@ async function syncPass(){
       notices.push(`🎫 Pase de temporada: nivel ${l} alcanzado, desbloqueaste ${it ? it.name : 'un ítem exclusivo'}`);
     }
   }
-  if (coins !== (me.coins || 0)) upd.coins = coins;
+  if (coinGain > 0) upd.coins = firebase.firestore.FieldValue.increment(coinGain);
   Object.entries(unions).forEach(([col, ids]) => { upd[col] = firebase.firestore.FieldValue.arrayUnion(...ids); });
   const batch = db.batch();
   batch.update(db.collection('users').doc(uid()), upd);
@@ -1001,7 +1001,7 @@ async function buyTheme(id){
   if ((me.coins||0) < (t.price||0)) return toast('No te alcanzan las monedas para este tema', true);
   if (!confirm(`¿Comprar el tema "${t.name}" por ${coin(t.price||0)}?`)) return;
   try {
-    await db.collection('users').doc(uid()).update({ coins: (me.coins||0)-(t.price||0),
+    await db.collection('users').doc(uid()).update({ coins: firebase.firestore.FieldValue.increment(-(t.price||0)),
       themes: firebase.firestore.FieldValue.arrayUnion(id), activeTheme: id });
     toast('¡Tema comprado y activado!'); applyTheme();
   } catch(e){ toast('No se pudo comprar: '+(e.message||e), true); }
@@ -1514,7 +1514,7 @@ async function cancelBet(id){
   if (!confirm(`¿Cancelar esta apuesta y recuperar ${p.stake} monedas?`)) return;
   try {
     const batch = db.batch();
-    batch.update(db.collection('users').doc(uid()), { coins: (me.coins||0) + p.stake, lastCancel: id });
+    batch.update(db.collection('users').doc(uid()), { coins: firebase.firestore.FieldValue.increment(p.stake), lastCancel: id });
     batch.update(db.collection('predictions').doc(id), { status: 'anulada', settledAt: Date.now() });
     await batch.commit();
     toast('Apuesta cancelada: te devolvimos las monedas');
@@ -1743,7 +1743,7 @@ async function settlePointBets(eid){
     Object.entries(pays).forEach(([u, w]) => {
       const cur = DB.users.find(x => x.id === u);
       if (cur && w > 0){
-        batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w, xp: (cur.xp||0) + (xpByUser[u]||0) });
+        batch.update(db.collection('users').doc(u), { coins: firebase.firestore.FieldValue.increment(w), xp: firebase.firestore.FieldValue.increment(xpByUser[u]||0) });
         batch.set(db.collection('notices').doc(), { kind:'admin',
           text: `🏁 ${cur.publicName} acertó los puntos finales de un jugador y cobró ${coin(w)}`, author:'PING BET', createdAt: Date.now() });
       }
@@ -2087,7 +2087,7 @@ async function buyCosmetic(col, id){
   if ((me.coins||0) < (item.price||0)) return toast('No te alcanzan las monedas', true);
   if (!confirm(`¿Comprar "${item.name}" por ${coin(item.price||0)}?`)) return;
   try {
-    await db.collection('users').doc(uid()).update({ coins: (me.coins||0) - (item.price||0),
+    await db.collection('users').doc(uid()).update({ coins: firebase.firestore.FieldValue.increment(-(item.price||0)),
       [key]: firebase.firestore.FieldValue.arrayUnion(id), [activeKey]: id });
     toast('¡Comprado y activado!'); renderView();
   } catch(e){ toast('No se pudo comprar: ' + (e.message||e), true); }
@@ -2464,7 +2464,7 @@ async function doSettleComp(id){
     });
     Object.entries(winByUser).forEach(([u,w]) => {
       const cur = DB.users.find(x=>x.id===u);
-      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w, xp: (cur.xp||0) + (xpByUser[u]||0) });
+      if (cur) batch.update(db.collection('users').doc(u), { coins: firebase.firestore.FieldValue.increment(w), xp: firebase.firestore.FieldValue.increment(xpByUser[u]||0) });
     });
     winNoticesToBatch(batch, winByUser, `acertó ${c.name}`);
     // guardo quién cobró qué, para poder revertir si se cargó mal
@@ -2589,7 +2589,7 @@ async function doFinishMatch(id){
     });
     Object.entries(winByUser).forEach(([u,w]) => {
       const cur = DB.users.find(x=>x.id===u);
-      if (cur) batch.update(db.collection('users').doc(u), { coins: (cur.coins||0) + w, xp: (cur.xp||0) + (xpByUser[u]||0) });
+      if (cur) batch.update(db.collection('users').doc(u), { coins: firebase.firestore.FieldValue.increment(w), xp: firebase.firestore.FieldValue.increment(xpByUser[u]||0) });
     });
     winNoticesToBatch(batch, winByUser, `acertó ${m0.title ? '"'+m0.title+'"' : ''} (${cName(m0.teamA)} ${sA}-${sB} ${cName(m0.teamB)})`);
     // guardo quién cobró qué, para poder revertir si se cargó mal
@@ -2617,7 +2617,7 @@ async function revertMatch(id){
       .forEach(p => batch.update(db.collection('predictions').doc(p.id), { status:'pendiente', settledAt: 0 }));
     Object.entries(pay).forEach(([u, w]) => {
       const cur = DB.users.find(x => x.id === u);
-      if (cur && w > 0) batch.update(db.collection('users').doc(u), { coins: Math.max(0, (cur.coins||0) - w) });
+      if (cur && w > 0) batch.update(db.collection('users').doc(u), { coins: firebase.firestore.FieldValue.increment(-w) });
     });
     batch.update(db.collection('matches').doc(id), { status:'programado', settled: firebase.firestore.FieldValue.delete() });
     await batch.commit();
@@ -2637,7 +2637,7 @@ async function revertComp(id){
       .forEach(p => batch.update(db.collection('predictions').doc(p.id), { status:'pendiente', settledAt: 0 }));
     Object.entries(pay).forEach(([u, w]) => {
       const cur = DB.users.find(x => x.id === u);
-      if (cur && w > 0) batch.update(db.collection('users').doc(u), { coins: Math.max(0, (cur.coins||0) - w) });
+      if (cur && w > 0) batch.update(db.collection('users').doc(u), { coins: firebase.firestore.FieldValue.increment(-w) });
     });
     batch.delete(db.collection('achievements').doc('comp_' + id));
     batch.update(db.collection('comps').doc(id), { champion:'', status:'activo', settled: firebase.firestore.FieldValue.delete() });
@@ -2887,7 +2887,7 @@ async function rejectRed(id){
     const batch = db.batch();
     batch.update(db.collection('redemptions').doc(id), { status:'rechazada', updatedAt: Date.now() });
     const cur = DB.users.find(x=>x.id===r.uid);
-    if (cur) batch.update(db.collection('users').doc(r.uid), { coins: (cur.coins||0) + r.cost });
+    if (cur) batch.update(db.collection('users').doc(r.uid), { coins: firebase.firestore.FieldValue.increment(r.cost) });
     await batch.commit();
     toast('Canje rechazado y monedas devueltas');
   } catch(err){ toast('Error: '+(err.message||err), true); }
@@ -3506,8 +3506,8 @@ async function doSendGift(){
   try {
     const batch = db.batch();
     targets.forEach(u => {
-      if (type === 'coins') batch.update(db.collection('users').doc(u.id), { coins: (u.coins||0) + value });
-      else if (type === 'xp') batch.update(db.collection('users').doc(u.id), { xp: (u.xp||0) + value });
+      if (type === 'coins') batch.update(db.collection('users').doc(u.id), { coins: firebase.firestore.FieldValue.increment(value) });
+      else if (type === 'xp') batch.update(db.collection('users').doc(u.id), { xp: firebase.firestore.FieldValue.increment(value) });
       else batch.update(db.collection('users').doc(u.id),
         { [type === 'frame' ? 'frames' : type === 'banner' ? 'banners' : 'themes']: firebase.firestore.FieldValue.arrayUnion(value) });
     });
